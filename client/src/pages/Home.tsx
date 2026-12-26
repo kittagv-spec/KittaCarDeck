@@ -1,189 +1,676 @@
+import { useEffect, useRef, useState } from "react";
 import {
-  Activity, AirVent, ArrowDown, BatteryCharging, Bluetooth, CarFront, Check,
-  ChevronDown, ChevronLeft, ChevronRight, CircleDot, Clock3, Disc3, Fan, Fuel,
-  Gauge, House, MapPinned, Menu, Minus, Moon, Music2, Navigation, Pause, Phone,
-  PhoneCall, Play, Plus, Power, Radio, RotateCw, Settings2, SkipBack, SkipForward,
-  SlidersHorizontal, Snowflake, Speaker, Sun, Thermometer, Volume2, Waves, Wifi,
-  X, Zap,
+  Bluetooth, CarFront, CloudSun, Gauge, Grid3X3, House, MapPin,
+  Music2, Navigation, Phone, Radio, Settings, Wifi, Youtube,
+  ChevronRight, Play, Pause, X, Signal, LocateFixed, RotateCcw,
 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import "./KittaCarDeck.css";
+import {
+  getKittaNative, hasNativeGps, onNativeEvent, parseGpsUpdate,
+  parseStatusDetail, interpretGpsStatus, selectTelemetry, haversineMeters,
+  isTelemetryFresh, GPS_MAX_ACCURACY_METERS,
+  type GpsState, type GpsUpdate, type ObdTelemetry,
+} from "@/lib/kittaNative";
+import {
+  ObdEngine, NativeObdTransport, createInitialObdStatus, parseObdAdapterList, parseObdDevice,
+  parseObdScan, describeSupportedPids,
+  type ObdAdapterInfo, type ObdEngineStatus, type ObdTransportKind,
+} from "@/lib/obd";
+import {
+  buildGoogleMapsUrl, buildMapplsUrl, parseNavigationAvailability, parseNavigationLaunchResult,
+  type NavigationAppId, type NavigationAvailability,
+} from "@/lib/navigation";
+import {
+  trySaveTrip, tryAddFuelEntry, tryAddMaintenanceReminder,
+  type TripRecord, type FuelEntry, type MaintenanceItem,
+} from "@/lib/vehicleFeatures";
 
-const HERO = "/manus-storage/public/async-images/nxuzwmo2zITf8SEPD2TbSD/image-1.webp";
-type View = "home" | "navigate" | "radio" | "music" | "phone" | "climate" | "vehicle" | "reverse" | "equalizer" | "apps" | "settings";
-type Settings = { clock24: boolean; miles: boolean; night: boolean; preset: string; brightness: number; volume: number; connections: { gps: boolean; bluetooth: boolean; wifi: boolean }; dock: string[] };
-const defaults: Settings = { clock24: false, miles: false, night: true, preset: "1024 × 600", brightness: 82, volume: 54, connections: { gps: true, bluetooth: true, wifi: false }, dock: ["navigate", "radio", "phone", "climate", "apps"] };
-const places = ["Home", "Work", "Airport", "Fuel"];
-const stations = [
-  { name: "Mirchi", frequency: 98.3 }, { name: "City", frequency: 91.1 },
-  { name: "Big", frequency: 92.7 }, { name: "Red", frequency: 93.5 },
-  { name: "Fever", frequency: 104.0 }, { name: "Rainbow", frequency: 101.3 },
+type Screen = "Home" | "Navi" | "Music" | "Radio" | "Bluetooth" | "Phone" | "YouTube" | "Apps" | "Settings";
+type SpeedUnit = "kmh" | "mph";
+type Theme = "dark" | "light";
+type Background = "sunset" | "night" | "day";
+type Vehicle = "dzire" | "swift" | "creta" | "nexon" | "baleno" | "brezza" | "i20" | "carens" | "xuv700" | "punch" | "innova" | "hatchback" | "sedan" | "suv";
+const backgroundImages: Record<Background, string> = {
+  sunset: "/assets/swift-dzire-dashboard.png",
+  night: "/assets/dashboard-night.jpg",
+  day: "/assets/dashboard-day.jpg",
+};
+const vehicles: { id: Vehicle; name: string; shortName: string; image: string }[] = [
+  { id: "dzire", name: "Maruti Swift Dzire", shortName: "SWIFT DZIRE", image: "/assets/vehicles/vehicle-dzire.png" },
+  { id: "swift", name: "Maruti Swift", shortName: "SWIFT", image: "/assets/vehicles/vehicle-swift.png" },
+  { id: "creta", name: "Hyundai Creta", shortName: "CRETA", image: "/assets/vehicles/vehicle-creta.png" },
+  { id: "nexon", name: "Tata Nexon", shortName: "NEXON", image: "/assets/vehicles/vehicle-nexon.png" },
+  { id: "baleno", name: "Maruti Baleno", shortName: "BALENO", image: "/assets/vehicles/vehicle-baleno.png" },
+  { id: "brezza", name: "Maruti Brezza", shortName: "BREZZA", image: "/assets/vehicles/vehicle-brezza.png" },
+  { id: "i20", name: "Hyundai i20", shortName: "i20", image: "/assets/vehicles/vehicle-i20.png" },
+  { id: "carens", name: "Kia Carens", shortName: "CARENS", image: "/assets/vehicles/vehicle-carens.png" },
+  { id: "xuv700", name: "Mahindra XUV700", shortName: "XUV700", image: "/assets/vehicles/vehicle-xuv700.png" },
+  { id: "punch", name: "Tata Punch", shortName: "PUNCH", image: "/assets/vehicles/vehicle-punch.png" },
+  { id: "innova", name: "Toyota Innova", shortName: "INNOVA", image: "/assets/vehicles/vehicle-innova.png" },
+  { id: "hatchback", name: "Hatchback", shortName: "HATCHBACK", image: "/assets/vehicles/vehicle-hatchback.png" },
+  { id: "sedan", name: "Sedan", shortName: "SEDAN", image: "/assets/vehicles/vehicle-sedan.png" },
+  { id: "suv", name: "SUV", shortName: "SUV", image: "/assets/vehicles/vehicle-suv.png" },
 ];
-const tracks = [
-  { title: "Night drive", artist: "Deck 7 demo", bpm: 82, notes: [220, 261.63, 329.63, 293.66, 261.63, 196, 220, 329.63] },
-  { title: "Coastal line", artist: "Deck 7 demo", bpm: 92, notes: [196, 246.94, 293.66, 392, 329.63, 293.66, 246.94, 220] },
-  { title: "Afterglow", artist: "Deck 7 demo", bpm: 76, notes: [174.61, 220, 261.63, 349.23, 293.66, 261.63, 220, 196] },
-];
-const appViews: { id: View; label: string; sub: string; icon: typeof Navigation }[] = [
-  { id: "navigate", label: "Navigate", sub: "Saved places & trips", icon: Navigation },
-  { id: "radio", label: "Radio", sub: "FM tuner · simulated", icon: Radio },
-  { id: "music", label: "Music", sub: "Demo playlist", icon: Music2 },
-  { id: "phone", label: "Phone", sub: "Bluetooth preview", icon: Phone },
-  { id: "climate", label: "Climate", sub: "Cabin controls", icon: AirVent },
-  { id: "vehicle", label: "Vehicle", sub: "Simulated cluster", icon: Gauge },
-  { id: "reverse", label: "Reverse", sub: "Camera preview", icon: CarFront },
-  { id: "equalizer", label: "Equalizer", sub: "Audio profile", icon: SlidersHorizontal },
-  { id: "settings", label: "Settings", sub: "Personalize Deck 7", icon: Settings2 },
-];
-const dockLabel: Record<string, string> = { navigate: "Nav", radio: "Radio", phone: "Phone", climate: "Climate", apps: "Apps" };
-const dockIcon: Record<string, typeof Navigation> = { navigate: Navigation, radio: Radio, phone: Phone, climate: AirVent, apps: Menu };
+const vehicleById = (id: string | null): Vehicle =>
+  vehicles.some(item => item.id === id) ? (id as Vehicle) : "dzire";
 
-function useStored<T,>(key: string, fallback: T): [T, (value: T | ((current: T) => T)) => void] {
-  const [value, setValue] = useState<T>(() => {
-    try {
-      const saved = localStorage.getItem(key);
-      if (!saved) return fallback;
-      const parsed = JSON.parse(saved) as unknown;
-      if (Array.isArray(fallback)) return (Array.isArray(parsed) ? parsed : fallback) as T;
-      return fallback && typeof fallback === "object" && parsed && typeof parsed === "object"
-        ? { ...fallback as object, ...parsed as object } as T
-        : parsed as T;
+function loadJson<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+const sideItems: { label: Screen; icon: typeof House }[] = [
+  { label: "Home", icon: House }, { label: "Settings", icon: Settings },
+];
+const dockItems: { label: Screen; icon: typeof Navigation; color: string }[] = [
+  { label: "Navi", icon: MapPin, color: "maps" }, { label: "Music", icon: Music2, color: "music" },
+  { label: "Radio", icon: Radio, color: "radio" }, { label: "Bluetooth", icon: Bluetooth, color: "bluetooth" },
+  { label: "Phone", icon: Phone, color: "phone" }, { label: "YouTube", icon: Youtube, color: "youtube" },
+  { label: "Apps", icon: Grid3X3, color: "apps" },
+];
+const adapterKey = (adapter: { transport: ObdTransportKind; address: string }) => `${adapter.transport}:${adapter.address}`;
+function mergeAdapters(...lists: ObdAdapterInfo[][]): ObdAdapterInfo[] {
+  const merged = new Map<string, ObdAdapterInfo>();
+  for (const list of lists) {
+    for (const adapter of list) {
+      const key = adapterKey(adapter);
+      if (!merged.has(key) || adapter.paired) merged.set(key, adapter);
     }
-    catch { return fallback; }
-  });
-  const set = useCallback((next: T | ((current: T) => T)) => setValue(current => typeof next === "function" ? (next as (current: T) => T)(current) : next), []);
-  useEffect(() => { try { localStorage.setItem(key, JSON.stringify(value)); } catch { /* storage may be unavailable */ } }, [key, value]);
-  return [value, set];
+  }
+  return [...merged.values()];
 }
-function timeText(date: Date, clock24: boolean) { return date.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: !clock24 }); }
-function cx(...values: Array<string | false | undefined>) { return values.filter(Boolean).join(" "); }
-function IconButton({ label, onClick, children, className = "" }: { label: string; onClick: () => void; children: React.ReactNode; className?: string }) {
-  return <button className={`icon-button ${className}`} aria-label={label} onClick={onClick}>{children}</button>;
-}
+const transportLabel = (kind: ObdTransportKind) => (kind === "ble" ? "Bluetooth LE" : "Classic Bluetooth");
+const obdStateLabel = (state: ObdEngineStatus["state"]): string => ({
+  idle: "IDLE", connecting: "CONNECTING", initializing: "INITIALIZING", connected: "CONNECTED",
+  reconnecting: "RECONNECTING", disconnected: "DISCONNECTED", error: "ERROR",
+})[state];
 
 export default function Home() {
-  const [settings, setSettings] = useStored<Settings>("deck7-settings", defaults);
-  const [view, setView] = useState<View>(() => {
-    const requested = new URLSearchParams(location.search).get("screen");
-    return (appViews.some(item => item.id === requested) || requested === "home") ? requested as View : "home";
-  });
-  const [now, setNow] = useState(new Date());
-  const [quickOpen, setQuickOpen] = useState(false);
-  const [tripActive, setTripActive] = useStored("deck7-trip-active", false);
-  const [tripPlace, setTripPlace] = useStored("deck7-trip-place", "Airport");
-  const [tripMiles, setTripMiles] = useStored("deck7-trip-distance", 12.4);
-  const [frequency, setFrequency] = useStored("deck7-frequency", 98.3);
-  const [selectedStation, setSelectedStation] = useStored("deck7-station", "Mirchi");
-  const [trackIndex, setTrackIndex] = useStored("deck7-track", 0);
-  const [isPlaying, setIsPlaying] = useState(false);
-  const [musicVolume, setMusicVolume] = useStored("deck7-music-volume", 62);
-  const [progress, setProgress] = useState(0);
-  const [driverTemp, setDriverTemp] = useStored("deck7-driver-temp", 22);
-  const [passengerTemp, setPassengerTemp] = useStored("deck7-passenger-temp", 22);
-  const [fan, setFan] = useStored("deck7-fan", 3);
-  const [climate, setClimate] = useStored("deck7-climate", { ac: true, recirculate: false, front: false, rear: false });
-  const [eq, setEq] = useStored("deck7-eq", [2, 1, 0, -1, 1, 2, 1]);
-  const [eqLabel, setEqLabel] = useStored("deck7-eq-label", "Vocal");
-  const [phoneNumber, setPhoneNumber] = useState("");
-  const [callActive, setCallActive] = useState(false);
-  const [callSeconds, setCallSeconds] = useState(0);
-  const [recentCalls, setRecentCalls] = useStored("deck7-recents", ["Maya · 09:42", "Office · Yesterday"]);
-  const [telemetry, setTelemetry] = useState({ speed: 0, rpm: 820, coolant: 89, fuel: 68, odometer: 24819 });
-  const [quickBrightness, setQuickBrightness] = useState(settings.brightness);
-  const audioRef = useRef<{ ctx: AudioContext; osc: OscillatorNode; gain: GainNode; timer: number } | null>(null);
+  const [screen, setScreen] = useState<Screen>("Home");
+  const [clock, setClock] = useState(new Date());
+  const [playing, setPlaying] = useState(true);
+  const [floatSpeedKmh, setFloatSpeedKmh] = useState<number | null>(null);
+  const [gpsTripKm, setGpsTripKm] = useState<number | null>(null);
+  const [obd, setObd] = useState<ObdTelemetry | null>(null);
+  const obdEngineRef = useRef<ObdEngine | null>(null);
+  const [obdStatus, setObdStatus] = useState<ObdEngineStatus>(createInitialObdStatus());
+  const [obdDevices, setObdDevices] = useState<ObdAdapterInfo[]>([]);
+  const [selectedObdKey, setSelectedObdKey] = useState(() => localStorage.getItem("kittadeck-obd-adapter") || "");
+  const [obdScanning, setObdScanning] = useState(false);
+  const [obdScanMessage, setObdScanMessage] = useState("");
+  const [obdDtcBusy, setObdDtcBusy] = useState(false);
+  const [gpsCoords, setGpsCoords] = useState<{ latitude: number; longitude: number } | null>(null);
+  const [navApp, setNavApp] = useState<NavigationAppId>(() => (localStorage.getItem("kittadeck-nav-app") as NavigationAppId) || "googleMaps");
+  const [navDestination, setNavDestination] = useState("");
+  const [navAvailability, setNavAvailability] = useState<NavigationAvailability[]>([]);
+  const [navStatus, setNavStatus] = useState("");
+  const [navBusy, setNavBusy] = useState(false);
+  const selectedObd = obdDevices.find(adapter => adapterKey(adapter) === selectedObdKey) ?? null;
+  const [speedUnit, setSpeedUnit] = useState<SpeedUnit>(() => (localStorage.getItem("kittadeck-speed-unit") as SpeedUnit) || "kmh");
+  const [theme, setTheme] = useState<Theme>(() => (localStorage.getItem("kittadeck-theme") as Theme) || "dark");
+  const [background, setBackground] = useState<Background>(() => (localStorage.getItem("kittadeck-background") as Background) || "sunset");
+  const [vehicle, setVehicle] = useState<Vehicle>(() => vehicleById(localStorage.getItem("kittadeck-vehicle")));
+  const [clockFormat, setClockFormat] = useState<"24h" | "12h">(() => (localStorage.getItem("kittadeck-clock-format") as "24h" | "12h") || "24h");
+  const [heading, setHeading] = useState<number | null>(null);
+  const [gpsState, setGpsState] = useState<GpsState>("searching");
+  const [gpsMessage, setGpsMessage] = useState("Waiting for device GPS permission and fix");
+  const [lastGpsSpeedAt, setLastGpsSpeedAt] = useState<number | null>(null);
+  const [vehicleLightsOn, setVehicleLightsOn] = useState<boolean>(() => localStorage.getItem("kittadeck-vehicle-lights") === "true");
+  const [musicAvailable, setMusicAvailable] = useState(false);
+  const [phoneAvailable, setPhoneAvailable] = useState(false);
+  const [musicStatus, setMusicStatus] = useState("");
+  const [phoneStatus, setPhoneStatus] = useState("");
+  const [tripHistory, setTripHistory] = useState<TripRecord[]>(() => loadJson("kittadeck-trip-history", []));
+  const [tripStartAt, setTripStartAt] = useState<number | null>(null);
+  const [lastSavedTripStart, setLastSavedTripStart] = useState<number | null>(null);
+  const [tripHistoryMessage, setTripHistoryMessage] = useState("");
+  const [fuelEntries, setFuelEntries] = useState<FuelEntry[]>(() => loadJson("kittadeck-fuel-log", []));
+  const [fuelQuantity, setFuelQuantity] = useState("");
+  const [fuelPrice, setFuelPrice] = useState("");
+  const [fuelDistance, setFuelDistance] = useState("");
+  const [fuelMessage, setFuelMessage] = useState("");
+  const [maintenanceItems, setMaintenanceItems] = useState<MaintenanceItem[]>(() => loadJson("kittadeck-maintenance", []));
+  const [maintenanceDesc, setMaintenanceDesc] = useState("");
+  const [maintenanceDueDate, setMaintenanceDueDate] = useState("");
+  const [maintenanceDueDistance, setMaintenanceDueDistance] = useState("");
+  const [maintenanceMessage, setMaintenanceMessage] = useState("");
 
-  useEffect(() => { const timer = window.setInterval(() => setNow(new Date()), 1000); return () => clearInterval(timer); }, []);
   useEffect(() => {
-    const timer = window.setInterval(() => setTelemetry(current => ({ ...current, speed: Math.max(0, Math.min(86, current.speed + Math.round((Math.random() - 0.47) * 5))), rpm: Math.max(790, Math.min(3400, current.rpm + Math.round((Math.random() - 0.5) * 190))), coolant: 88 + Math.round(Math.random() * 3) })), 1700);
-    return () => clearInterval(timer);
+    const timer = window.setInterval(() => setClock(new Date()), 1000);
+    return () => window.clearInterval(timer);
   }, []);
-  useEffect(() => { if (callActive) { const timer = window.setInterval(() => setCallSeconds(value => value + 1), 1000); return () => clearInterval(timer); } }, [callActive]);
-  useEffect(() => { if (!isPlaying) return; const timer = window.setInterval(() => setProgress(value => value >= 100 ? 0 : value + 100 / 90), 1000); return () => clearInterval(timer); }, [isPlaying, trackIndex]);
-  useEffect(() => () => { const audio = audioRef.current; if (audio) { window.clearInterval(audio.timer); void audio.ctx.close(); } }, []);
-  useEffect(() => { setQuickBrightness(settings.brightness); }, [settings.brightness]);
 
-  const navigate = (target: View) => { setView(target); setQuickOpen(false); const url = new URL(window.location.href); target === "home" ? url.searchParams.delete("screen") : url.searchParams.set("screen", target); history.pushState({}, "", url); };
-  useEffect(() => { const onPop = () => { const id = new URLSearchParams(location.search).get("screen"); setView((appViews.some(item => item.id === id) || id === "home") ? id as View : "home"); }; addEventListener("popstate", onPop); return () => removeEventListener("popstate", onPop); }, []);
-  const patchSettings = (patch: Partial<Settings>) => setSettings(current => ({ ...current, ...patch }));
-  const toggleConnection = (key: keyof Settings["connections"]) => patchSettings({ connections: { ...settings.connections, [key]: !settings.connections[key] } });
-  const unit = settings.miles ? "mi" : "km";
-  const distance = (km: number) => settings.miles ? (km * 0.62137).toFixed(1) : km.toFixed(1);
+  // GPS: use the Android KittaNative bridge when it exists. Browser geolocation is the fallback only.
+  useEffect(() => {
+    const bridge = getKittaNative();
+    if (hasNativeGps(bridge)) {
+      let previous: GpsUpdate | null = null;
+      const applyUpdate = (update: GpsUpdate) => {
+        if (update.accuracyMeters !== null && update.accuracyMeters > GPS_MAX_ACCURACY_METERS) {
+          setFloatSpeedKmh(null);
+          setLastGpsSpeedAt(null);
+          setGpsCoords(null);
+          setGpsState("searching");
+          setGpsMessage(`GPS fix is weak · accuracy ${Math.round(update.accuracyMeters)} m`);
+          return;
+        }
+        const now = update.timestamp > 0 ? update.timestamp : Date.now();
+        let derivedSpeed = 0;
+        if (previous && now > previous.timestamp) {
+          const distance = haversineMeters(previous, update);
+          const elapsed = (now - previous.timestamp) / 1000;
+          if (distance < 500 && elapsed < 120 && distance >= 3) {
+            setGpsTripKm(v => (v ?? 0) + distance / 1000);
+            derivedSpeed = distance / elapsed * 3.6;
+            if (derivedSpeed < 2) derivedSpeed = 0; // suppress stationary GPS jitter
+          }
+        }
+        previous = { ...update, timestamp: now };
+        setGpsCoords({ latitude: update.latitude, longitude: update.longitude });
+        setGpsTripKm(v => v ?? 0);
+        setTripStartAt(prev => (prev === null ? now : prev));
+        // Native payload already reports speed in km/h (Location.getSpeed() * 3.6).
+        setFloatSpeedKmh(Math.round(update.speedKmh !== null ? update.speedKmh : derivedSpeed));
+        setLastGpsSpeedAt(Date.now());
+        setGpsState("fix");
+        setGpsMessage(update.accuracyMeters !== null ? `GPS fix · accuracy ${Math.round(update.accuracyMeters)} m` : "GPS fix");
+      };
+      const offUpdate = onNativeEvent("gpsUpdate", parseGpsUpdate, applyUpdate);
+      const offStatus = onNativeEvent("gpsStatus", parseStatusDetail, (status) => {
+        const mapped = interpretGpsStatus(status);
+        setGpsState(mapped.state);
+        setGpsMessage(mapped.message);
+        if (mapped.state !== "fix") { setFloatSpeedKmh(null); setLastGpsSpeedAt(null); }
+      });
+      let started = false;
+      try {
+        const lastKnown = parseGpsUpdate(bridge.getLastKnownGps());
+        if (lastKnown) applyUpdate(lastKnown);
+        bridge.startGpsUpdates();
+        started = true;
+      } catch {
+        setGpsMessage("Native GPS failed to start; using browser location");
+      }
+      if (started) return () => { offUpdate(); offStatus(); };
+      offUpdate();
+      offStatus();
+    }
 
-  const stopAudio = () => {
-    const audio = audioRef.current; if (!audio) return;
-    window.clearInterval(audio.timer); try { audio.osc.stop(); } catch { /* already stopped */ }
-    void audio.ctx.close(); audioRef.current = null; setIsPlaying(false);
+    // Browser geolocation fallback (desktop preview, or a WebView without native GPS).
+    if (!("geolocation" in navigator)) {
+      setGpsState("unavailable"); setGpsMessage("Geolocation API is not available in this browser"); return;
+    }
+    let previous: GeolocationCoordinates | null = null;
+    let previousAt = 0;
+    const watchId = navigator.geolocation.watchPosition((position) => {
+      const coords = position.coords;
+      if (coords.accuracy > GPS_MAX_ACCURACY_METERS) {
+        setFloatSpeedKmh(null);
+        setLastGpsSpeedAt(null);
+        setGpsCoords(null);
+        setGpsState("searching"); setGpsMessage(`GPS fix is weak · accuracy ${Math.round(coords.accuracy)} m`); return;
+      }
+      const now = position.timestamp || Date.now();
+      let derivedSpeed = 0;
+      if (previous && previousAt && now > previousAt) {
+        const distance = haversineMeters(previous, coords);
+        const elapsed = (now - previousAt) / 1000;
+        if (distance < 500 && elapsed < 120 && distance >= 3) {
+          setGpsTripKm(v => (v ?? 0) + distance / 1000);
+          derivedSpeed = distance / elapsed * 3.6;
+          if (derivedSpeed < 2) derivedSpeed = 0; // suppress stationary GPS jitter
+        }
+      }
+      setGpsTripKm(v => v ?? 0);
+      setGpsCoords({ latitude: coords.latitude, longitude: coords.longitude });
+      setTripStartAt(prev => (prev === null ? now : prev));
+      const reportedSpeed = coords.speed;
+      setFloatSpeedKmh(Math.round(reportedSpeed != null && Number.isFinite(reportedSpeed) && reportedSpeed >= 0 ? reportedSpeed * 3.6 : derivedSpeed));
+      setLastGpsSpeedAt(Date.now());
+      if (coords.heading != null && Number.isFinite(coords.heading)) setHeading(coords.heading);
+      previous = coords; previousAt = now;
+      setGpsState("fix"); setGpsMessage(`GPS fix · accuracy ${Math.round(coords.accuracy)} m`);
+    }, (error) => {
+      setFloatSpeedKmh(null);
+      if (error.code === error.PERMISSION_DENIED) { setGpsState("denied"); setGpsMessage("Location permission denied. Allow location in browser settings."); }
+      else { setGpsState("unavailable"); setGpsMessage(error.message || "Unable to obtain GPS position"); }
+    }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+    return () => navigator.geolocation.clearWatch(watchId);
+  }, []);
+
+  // OBD-II: the native bridge moves raw ELM327 text; ObdEngine validates everything.
+  useEffect(() => {
+    const bridge = getKittaNative();
+    if (!bridge) return;
+    const engine = new ObdEngine({
+      createTransport: (kind, address) => new NativeObdTransport(bridge, kind, address),
+      onChange: status => setObdStatus(status),
+      onTelemetry: telemetry => setObd(telemetry),
+    });
+    obdEngineRef.current = engine;
+    return () => {
+      engine.dispose();
+      obdEngineRef.current = null;
+    };
+  }, []);
+
+  useEffect(() => {
+    const offDevice = onNativeEvent("obdDevice", parseObdDevice, device => {
+      if (!device) return;
+      setObdDevices(prev => mergeAdapters(prev.filter(adapter => adapter.paired), [device, ...prev.filter(adapter => !adapter.paired)]));
+    });
+    const offScan = onNativeEvent("obdScan", parseObdScan, event => {
+      setObdScanning(event.state === "started");
+      if (event.message) setObdScanMessage(event.message);
+    });
+    return () => { offDevice(); offScan(); };
+  }, []);
+
+  const loadObdDevices = () => {
+    const bridge = getKittaNative();
+    let bonded: ObdAdapterInfo[] = [];
+    if (bridge && typeof bridge.obdGetBondedDevices === "function") {
+      try { bonded = parseObdAdapterList(bridge.obdGetBondedDevices()); } catch { bonded = []; }
+    }
+    setObdDevices(prev => mergeAdapters(bonded, prev));
   };
-  const startAudio = async () => {
-    if (audioRef.current) { stopAudio(); return; }
-    const Context = window.AudioContext || (window as typeof window & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-    if (!Context) return;
-    const ctx = new Context(); await ctx.resume();
-    const osc = ctx.createOscillator(); const gain = ctx.createGain();
-    osc.type = "triangle"; gain.gain.value = (musicVolume / 100) * 0.07;
-    osc.connect(gain); gain.connect(ctx.destination); osc.start();
-    let note = 0; const melody = tracks[trackIndex].notes;
-    osc.frequency.value = melody[0];
-    const timer = window.setInterval(() => { note = (note + 1) % melody.length; osc.frequency.setTargetAtTime(melody[note], ctx.currentTime, 0.06); }, 420);
-    audioRef.current = { ctx, osc, gain, timer }; setIsPlaying(true);
+  const selectObdAdapter = (device: ObdAdapterInfo) => {
+    const key = adapterKey(device);
+    setSelectedObdKey(key);
+    try { localStorage.setItem("kittadeck-obd-adapter", key); } catch { /* ignore storage errors */ }
   };
-  const selectTrack = (index: number) => { if (audioRef.current) stopAudio(); setTrackIndex(index); setProgress(0); };
-  const changeFrequency = (value: number) => { const bounded = Math.max(87.5, Math.min(108, Math.round(value * 10) / 10)); setFrequency(bounded); const match = stations.find(item => item.frequency === bounded); setSelectedStation(match?.name ?? "Manual FM"); };
-  const startTrip = (place: string) => { setTripPlace(place); setTripActive(true); setTripMiles(place === "Home" ? 18.6 : place === "Work" ? 7.2 : place === "Fuel" ? 2.1 : 12.4); };
+  const connectObdAdapter = (device: ObdAdapterInfo) => {
+    const engine = obdEngineRef.current;
+    if (!engine) { setObdScanMessage("Native Bluetooth bridge is available only in the Android app."); return; }
+    selectObdAdapter(device);
+    void engine.connect(device);
+  };
+  const reconnectObd = () => {
+    const engine = obdEngineRef.current;
+    if (!engine) return;
+    if (engine.getSelectedAdapter()) void engine.reconnect();
+    else if (selectedObd) void engine.connect(selectedObd);
+  };
+  const disconnectObd = () => { obdEngineRef.current?.disconnect(); };
+  const startObdScan = () => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.obdStartScan !== "function") { setObdScanMessage("Native Bluetooth bridge is available only in the Android app."); return; }
+    setObdScanning(true);
+    setObdScanMessage("Scanning for Bluetooth LE OBD adapters…");
+    try { bridge.obdStartScan(); } catch { setObdScanning(false); setObdScanMessage("Could not start the Bluetooth LE scan."); }
+  };
+  const stopObdScan = () => {
+    const bridge = getKittaNative();
+    if (bridge && typeof bridge.obdStopScan === "function") { try { bridge.obdStopScan(); } catch { /* ignore */ } }
+    setObdScanning(false);
+  };
+  const readDtcCodes = async () => {
+    const engine = obdEngineRef.current;
+    if (!engine) return;
+    setObdDtcBusy(true);
+    try { await engine.readDtcs(); } finally { setObdDtcBusy(false); }
+  };
+  const clearDtcCodes = async () => {
+    const engine = obdEngineRef.current;
+    if (!engine) return;
+    const confirmed = window.confirm(
+      "Clear all stored diagnostic trouble codes?\n\nWarning: this erases stored code and freeze-frame information and may reset emission readiness monitors. Continue only after the fault is repaired.",
+    );
+    if (!confirmed) return;
+    setObdDtcBusy(true);
+    try { await engine.clearDtcs(); } finally { setObdDtcBusy(false); }
+  };
+  const saveCurrentTrip = () => {
+    const result = trySaveTrip({ gpsState, gpsTripKm, tripStartAt, lastSavedTripStart });
+    if (!result.ok) {
+      setTripHistoryMessage(result.message);
+      return;
+    }
+    setTripHistory(prev => [result.record, ...prev].slice(0, 20));
+    setLastSavedTripStart(tripStartAt);
+    setTripHistoryMessage("Trip saved to local history.");
+  };
+  const resetTrip = () => {
+    saveCurrentTrip();
+    setGpsTripKm(v => (v === null ? null : 0));
+    setTripStartAt(Date.now());
+    obdEngineRef.current?.resetTrip();
+    setObd(prev => (prev ? { ...prev, tripKm: 0, avgMileageKml: null, rangeKm: null } : prev));
+  };
+  const addFuelEntry = () => {
+    const result = tryAddFuelEntry({ quantity: fuelQuantity, price: fuelPrice, distance: fuelDistance });
+    if (!result.ok) {
+      setFuelMessage(result.message);
+      return;
+    }
+    setFuelEntries(prev => [result.entry, ...prev].slice(0, 30));
+    setFuelQuantity("");
+    setFuelPrice("");
+    setFuelDistance("");
+    setFuelMessage("Fuel entry saved. Mileage is calculated from the entered distance, not measured by the ECU.");
+  };
+  const addMaintenanceReminder = () => {
+    const result = tryAddMaintenanceReminder({ description: maintenanceDesc, dueDate: maintenanceDueDate, dueDistance: maintenanceDueDistance });
+    if (!result.ok) {
+      setMaintenanceMessage(result.message);
+      return;
+    }
+    setMaintenanceItems(prev => [result.item, ...prev].slice(0, 30));
+    setMaintenanceDesc("");
+    setMaintenanceDueDate("");
+    setMaintenanceDueDistance("");
+    setMaintenanceMessage("Maintenance reminder saved locally.");
+  };
+  const launchNavigation = async (appId: NavigationAppId) => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.navLaunch !== "function") {
+      setNavStatus("Navigation launch is available only in the Android app.");
+      return;
+    }
+    setNavBusy(true);
+    setNavStatus(`Opening ${appId === "googleMaps" ? "Google Maps" : "Mappls"}…`);
+    try {
+      const url = appId === "googleMaps"
+        ? buildGoogleMapsUrl(navDestination, gpsCoords)
+        : buildMapplsUrl(navDestination, gpsCoords);
+      const result = parseNavigationLaunchResult(bridge.navLaunch(appId, url));
+      setNavStatus(result.message);
+      if (!result.ok) {
+        const fallbackId: NavigationAppId = appId === "googleMaps" ? "mappls" : "googleMaps";
+        const fallbackInstalled = navAvailability.some(item => item.id === fallbackId && item.installed);
+        if (fallbackInstalled) {
+          setNavStatus(`${appId === "googleMaps" ? "Google Maps" : "Mappls"} could not open. Trying ${fallbackId === "googleMaps" ? "Google Maps" : "Mappls"}…`);
+          const fallbackUrl = fallbackId === "googleMaps"
+            ? buildGoogleMapsUrl(navDestination, gpsCoords)
+            : buildMapplsUrl(navDestination, gpsCoords);
+          const fallbackResult = parseNavigationLaunchResult(bridge.navLaunch(fallbackId, fallbackUrl));
+          setNavStatus(fallbackResult.message);
+          if (fallbackResult.ok) setNavApp(fallbackId);
+        }
+      } else {
+        setNavApp(appId);
+      }
+    } catch {
+      setNavStatus("Navigation launch failed.");
+    } finally {
+      setNavBusy(false);
+    }
+  };
 
-  const statusBar = <div className="status-bar">
-    <button className="brand-lockup" onClick={() => navigate("home")} aria-label="Deck 7 home"><span className="brand-mark">7</span><span className="brand-name">DECK<span> / 7</span></span></button>
-    <div className="status-right"><span className="status-item"><CircleDot size={14} className={settings.connections.gps ? "is-on" : ""} /> GPS</span><span className="status-item"><Bluetooth size={14} className={settings.connections.bluetooth ? "is-on" : ""} /> BT</span><span className="status-item voltage"><Zap size={13} /> 13.8 V</span><span className="status-item weather"><span className="weather-dot" /> 24°</span><button className="status-clock" onClick={() => setQuickOpen(value => !value)}>{timeText(now, settings.clock24)} <ChevronDown size={14} /></button></div>
-  </div>;
-  const dock = <nav className="dock" aria-label="Main dock">{settings.dock.map((id, index) => { const Icon = dockIcon[id] ?? Menu; return <button key={`${id}-${index}`} className={cx("dock-key", view === id && "active")} onClick={() => navigate(id === "apps" ? "apps" : id as View)}><Icon size={21} strokeWidth={1.8} /><span>{dockLabel[id] ?? id}</span></button>; })}</nav>;
-  const pageHeading = (eyebrow: string, title: string, back = true) => <div className="page-heading">{back && <IconButton label="Back to home" onClick={() => navigate("home")}><ChevronLeft size={21} /></IconButton>}<div><div className="eyebrow">{eyebrow}</div><h1>{title}</h1></div><span className="page-heading-spacer" /></div>;
+  const open = (target: Screen) => setScreen(target);
+  const launchMusic = () => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.launchMusic !== "function") {
+      setMusicStatus("Music app launch is available only in the Android app.");
+      setScreen("Music");
+      return;
+    }
+    try {
+      const result = JSON.parse(bridge.launchMusic());
+      setMusicStatus(result.message || (result.ok ? "Music app opened." : "Could not open music app."));
+      if (!result.ok) setScreen("Music");
+    } catch {
+      setMusicStatus("Music app launch failed.");
+      setScreen("Music");
+    }
+  };
+  const launchPhone = () => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.launchPhone !== "function") {
+      setPhoneStatus("Phone app launch is available only in the Android app.");
+      setScreen("Phone");
+      return;
+    }
+    try {
+      const result = JSON.parse(bridge.launchPhone());
+      setPhoneStatus(result.message || (result.ok ? "Phone app opened." : "Could not open phone app."));
+      if (!result.ok) setScreen("Phone");
+    } catch {
+      setPhoneStatus("Phone app launch failed.");
+      setScreen("Phone");
+    }
+  };
+  useEffect(() => { if (screen === "Settings") loadObdDevices(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [screen]);
+  useEffect(() => { localStorage.setItem("kittadeck-speed-unit", speedUnit); }, [speedUnit]);
+  useEffect(() => { localStorage.setItem("kittadeck-theme", theme); }, [theme]);
+  useEffect(() => { localStorage.setItem("kittadeck-background", background); }, [background]);
+  useEffect(() => { localStorage.setItem("kittadeck-vehicle", vehicle); }, [vehicle]);
+  useEffect(() => { localStorage.setItem("kittadeck-clock-format", clockFormat); }, [clockFormat]);
+  useEffect(() => { localStorage.setItem("kittadeck-nav-app", navApp); }, [navApp]);
+  useEffect(() => { localStorage.setItem("kittadeck-vehicle-lights", String(vehicleLightsOn)); }, [vehicleLightsOn]);
+  useEffect(() => { try { localStorage.setItem("kittadeck-trip-history", JSON.stringify(tripHistory)); } catch { /* ignore */ } }, [tripHistory]);
+  useEffect(() => { try { localStorage.setItem("kittadeck-fuel-log", JSON.stringify(fuelEntries)); } catch { /* ignore */ } }, [fuelEntries]);
+  useEffect(() => { try { localStorage.setItem("kittadeck-maintenance", JSON.stringify(maintenanceItems)); } catch { /* ignore */ } }, [maintenanceItems]);
+  useEffect(() => {
+    const bridge = getKittaNative();
+    if (bridge) {
+      if (typeof bridge.musicIsAvailable === "function") {
+        try { setMusicAvailable(bridge.musicIsAvailable()); } catch { setMusicAvailable(false); }
+      }
+      if (typeof bridge.phoneIsAvailable === "function") {
+        try { setPhoneAvailable(bridge.phoneIsAvailable()); } catch { setPhoneAvailable(false); }
+      }
+    }
+  }, []);
+  useEffect(() => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.navGetAvailableApps !== "function") { setNavAvailability([]); return; }
+    try { setNavAvailability(parseNavigationAvailability(bridge.navGetAvailableApps())); }
+    catch { setNavAvailability([]); }
+  }, []);
+  useEffect(() => {
+    if (navAvailability.length === 0) return;
+    const selected = navAvailability.find(item => item.id === navApp);
+    if (selected && !selected.installed) {
+      const available = navAvailability.find(item => item.installed);
+      if (available) setNavApp(available.id);
+    }
+  }, [navAvailability, navApp]);
 
-  return <main className={cx("cockpit", !settings.night && "day-mode", settings.preset === "1920 × 720" && "wide-preset")}>
-    {statusBar}
-    {view === "home" && <section className="home-view">
-      <div className="home-layout">
-        <section className="clock-zone">
-          <div className="eyebrow">{now.toLocaleDateString([], { weekday: "long", month: "long", day: "numeric" }).toUpperCase()}</div>
-          <div className="hero-time">{timeText(now, settings.clock24)}</div>
-          <div className="date-line">A good day for the open road.</div>
-          <div className="trip-line"><span className="trip-icon"><Navigation size={17} /></span><div><span className="trip-label">{tripActive ? `TO ${tripPlace.toUpperCase()}` : "NEXT UP"}</span><strong>{tripActive ? `${distance(tripMiles)} ${unit} · 18 min` : "No active trip"}</strong></div><button className="quiet-arrow" onClick={() => navigate("navigate")} aria-label="Open navigation"><ChevronRight size={18} /></button></div>
-          <button className="small-link" onClick={() => navigate("navigate")}><MapPinned size={15} /> {tripActive ? "View guidance" : "Choose a destination"}</button>
-        </section>
-        <section className="car-card" aria-label="Car visual and music player">
-          <img src={HERO} alt="Graphite performance sedan at a mountain overlook at dusk" className="car-photo" />
-          <div className="car-vignette" />
-          <div className="car-card-top"><span className="drive-pill"><span className="live-dot" /> READY TO DRIVE</span><span className="photo-caption">TS7 · SIMULATED</span></div>
-          <div className="car-caption"><span>THE ROAD, YOURS.</span><span>DECK 7 / DRIVE SYSTEM</span></div>
-          <div className="now-playing-home"><div className="album-art"><Waves size={18} /></div><div className="now-meta"><span className="eyebrow">NOW PLAYING {isPlaying ? "· LIVE" : "· DEMO"}</span><strong>{tracks[trackIndex].title}</strong><span>{tracks[trackIndex].artist}</span></div><IconButton label={isPlaying ? "Pause demo" : "Play demo"} onClick={() => void startAudio()} className="play-round">{isPlaying ? <Pause size={18} /> : <Play size={18} fill="currentColor" />}</IconButton><button className="open-music" onClick={() => navigate("music")} aria-label="Open music"><ChevronRight size={18} /></button></div>
-        </section>
-        <section className="guidance-card">
-          <div className="guidance-top"><div><div className="eyebrow">{tripActive ? "ACTIVE PREVIEW" : "GUIDANCE"}</div><h2>{tripActive ? `To ${tripPlace}` : "Where to next?"}</h2></div><span className="guidance-icon"><Navigation size={19} /></span></div>
-          {tripActive ? <><div className="turn-box"><span className="turn-arrow"><Navigation size={24} /></span><div><span className="turn-distance">IN 450 M</span><strong>Continue on the main road</strong></div></div><div className="route-foot"><span><strong>{distance(tripMiles)}</strong> {unit} left</span><span>18 min · simulated</span></div><button className="outline-button full" onClick={() => setTripActive(false)}>End preview trip</button></> : <><p className="guidance-copy">Start a preview trip from a saved place. Guidance is simulated.</p><div className="place-chips">{places.slice(0, 3).map(place => <button key={place} onClick={() => startTrip(place)}><span>{place === "Home" ? <House size={14} /> : place === "Fuel" ? <Fuel size={14} /> : <MapPinned size={14} />}</span>{place}</button>)}</div></>}
-          <div className="card-footnote"><span className="sim-badge">SIMULATED</span><span>No live GPS or map</span></div>
-        </section>
+  const now = clock.getTime();
+  const telemetry = selectTelemetry({ gpsState, gpsSpeedKmh: floatSpeedKmh, gpsTripKm, obd, now });
+  const obdLive = obd !== null && isTelemetryFresh(obd.timestamp, now);
+  const obdConnected = obdStatus.state === "connected";
+  const obdBusy = obdStatus.state === "connecting" || obdStatus.state === "initializing" || obdStatus.state === "reconnecting";
+  const obdLastResponse = obdStatus.lastResponseAt;
+  const obdStale = obdLastResponse === null || !isTelemetryFresh(obdLastResponse, now);
+  const hasBridge = getKittaNative() !== null;
+  const googleInstalled = navAvailability.some(item => item.id === "googleMaps" && item.installed);
+  const mapplsInstalled = navAvailability.some(item => item.id === "mappls" && item.installed);
+  const selectedNavInstalled = navAvailability.find(item => item.id === navApp)?.installed ?? false;
+  const speedKmh = telemetry.speedKmh;
+  const displayedSpeed = speedKmh === null ? null : speedUnit === "mph" ? Math.round(speedKmh * 0.621371) : Math.round(speedKmh);
+  const gaugeMax = speedUnit === "mph" ? 120 : 200;
+  const gaugeLabels = speedUnit === "mph" ? Array.from({length: 11}, (_,i) => i*12) : Array.from({length: 11}, (_,i) => i*20);
+  const distanceUnit = speedUnit === "mph" ? "mi" : "km";
+  const displayedTrip = telemetry.tripKm === null ? null : speedUnit === "mph" ? telemetry.tripKm * 0.621371 : telemetry.tripKm;
+  const displayedRange = telemetry.rangeKm === null ? null : speedUnit === "mph" ? telemetry.rangeKm * 0.621371 : telemetry.rangeKm;
+  const displayedMileage = telemetry.avgMileageKml === null ? null : speedUnit === "mph" ? telemetry.avgMileageKml * 2.35214583 : telemetry.avgMileageKml;
+  const tripText = displayedTrip === null ? "N/A" : `${displayedTrip.toFixed(1)} ${distanceUnit}`;
+  const rangeText = displayedRange === null ? "N/A" : `${Math.round(displayedRange)} ${distanceUnit}`;
+  const unitLabel = speedUnit === "mph" ? "mph" : "km/h";
+  const mileageUnit = speedUnit === "mph" ? "mpg" : "km/l";
+  const mileageText = displayedMileage === null ? "N/A" : `${displayedMileage.toFixed(1)} ${mileageUnit}`;
+  const speedTitle = telemetry.speedSource === "obd" ? "OBD SPEED" : telemetry.speedSource === "gps" ? "GPS SPEED" : "SPEED";
+  const tripSourceLabel = telemetry.tripSource === "obd" ? "OBD" : telemetry.tripSource === "gps" ? "GPS" : "N/A";
+  const needleAngle = -135 + Math.min(displayedSpeed ?? 0, gaugeMax) / gaugeMax * 270;
+  const selectedVehicle = vehicles.find(item => item.id === vehicle) ?? vehicles[0];
+  const gpsSpeedFresh = floatSpeedKmh !== null && lastGpsSpeedAt !== null && Date.now() - lastGpsSpeedAt <= 5000;
+  const sceneMoving = screen === "Home" && gpsState === "fix" && gpsSpeedFresh && (floatSpeedKmh ?? 0) > 3;
+  const sceneDuration = sceneMoving ? Math.max(0.8, 8 - ((floatSpeedKmh ?? 0) - 3) * 0.06) : 0;
+  return <main className={`kittadeck-screen theme-${theme} background-${background}`}>
+    <img className={`dashboard-art background-art-${background}`} src={backgroundImages[background]} alt={`${background} highway with a ${selectedVehicle.name} viewed from behind`} />
+    <div className={`scene-scenery theme-${theme} ${sceneMoving ? "moving" : "static"}`} aria-hidden="true" style={sceneMoving ? { animationDuration: `${sceneDuration}s` } : undefined}>
+      <span className="scenery-layer scenery-sky" />
+      <span className="scenery-layer scenery-hills" style={sceneMoving ? { animationDuration: `${sceneDuration * 2.2}s` } : undefined} />
+      <span className="scenery-layer scenery-trees" style={sceneMoving ? { animationDuration: `${sceneDuration * 1.4}s` } : undefined} />
+      <span className="scenery-layer scenery-road" style={sceneMoving ? { animationDuration: `${sceneDuration}s` } : undefined} />
+    </div>
+    <div className="scene-shade" />
+    <div className="vehicle-stage" aria-hidden="true">
+      <img className="vehicle-art" src={selectedVehicle.image} alt={`${selectedVehicle.name} rear view`} />
+      <div className={`vehicle-lamps ${vehicleLightsOn ? "on" : "off"}`} aria-hidden="true">
+        <span className="vehicle-lamp left" />
+        <span className="vehicle-lamp right" />
       </div>
-      {dock}
+    </div>
+    <header className="top-status">
+      <div className="brand"><span className="brand-mark">S</span><span>{selectedVehicle.shortName}</span><span className="brand-sub">KITTA CAR DECK</span></div>
+      <div className="status-icons">
+        <span className={gpsState === "fix" ? "gps-good" : "gps-pending"} title={gpsMessage}><MapPin/> {gpsState === "fix" ? "GPS FIX" : "GPS"}</span>
+        <Bluetooth className="blue"/><Wifi className="white"/><span className="signal"><Signal/> 4G</span>
+        <span className="status-time">{clock.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", hour12:clockFormat === "12h"})}</span><span>{clock.toLocaleDateString([], {weekday:"short", day:"2-digit", month:"short"})}</span>
+      </div>
+    </header>
+    <nav className="side-hotspots" aria-label="Dashboard navigation">
+      {sideItems.map(({label, icon: Icon}) => <button key={label} className={`side-hotspot ${screen === label ? "active" : ""}`} onClick={() => open(label)} title={label}><Icon/><span>{label}</span></button>)}
+    </nav>
+    <section className="speed-panel" aria-label={speedTitle.toLowerCase()}>
+      <div className="speed-title"><Gauge/> {speedTitle}</div>
+      <svg className="speed-gauge" viewBox="0 0 240 240" role="img" aria-label={`Speed ${displayedSpeed === null ? "not available" : displayedSpeed} ${unitLabel}`}>
+        <circle cx="120" cy="120" r="103" className="gauge-track"/>
+        <circle cx="120" cy="120" r="96" className="gauge-ring"/>
+        {Array.from({length:21}, (_,i) => { const angle = -135 + i*13.5; const radian = angle*Math.PI/180; const x1=120+Math.cos(radian)*86,y1=120+Math.sin(radian)*86,x2=120+Math.cos(radian)*96,y2=120+Math.sin(radian)*96; return <line key={i} x1={x1} y1={y1} x2={x2} y2={y2} className={i%2===0?"gauge-tick major":"gauge-tick"}/>; })}
+        {Array.from({length:11}, (_,i) => { const angle=(-135+i*27)*Math.PI/180; return <text key={i} x={120+Math.cos(angle)*72} y={124+Math.sin(angle)*72} className="gauge-number" textAnchor="middle">{gaugeLabels[i]}</text>; })}
+        <line x1="120" y1="120" x2="120" y2="38" className="gauge-needle" transform={`rotate(${needleAngle} 120 120)`}/><circle cx="120" cy="120" r="8" className="gauge-hub"/>
+      </svg>
+      <div className="speed-reading"><strong>{displayedSpeed === null ? "N/A" : displayedSpeed}</strong><span>{unitLabel}</span></div>
+    </section>
+    <section className="telemetry-overlay">
+      <div><Navigation/><small>TRIP · {tripSourceLabel}</small><b>{tripText}</b></div>
+      <div><CarFront/><small>RANGE · OBD</small><b>{rangeText}</b></div>
+      <div><Gauge/><small>AVG. MILEAGE · OBD</small><b>{mileageText}</b></div>
+      <p>{obdLive ? "Vehicle values use live OBD-II ECU data. Unsupported or missing values show N/A." : "Range and average mileage need a connected OBD-II adapter. Values not measured by the ECU show N/A."}</p>
+    </section>
+    <button className="weather-card" onClick={() => open("Apps")} aria-label="Weather details"><CloudSun/><span><small>Bengaluru</small><b>26°C</b><em>Mostly Sunny</em></span></button>
+    <button className="music-card" onClick={() => {setPlaying(v => !v); if (musicAvailable) launchMusic(); else open("Music");}} aria-label={playing ? "Pause music" : "Play music"}><span className="track-art"><Music2/></span><span className="track-copy"><b>Kesariya</b><small>Arijit Singh</small></span><span className="play-control">{playing ? <Pause/> : <Play/>}</span></button>
+    <button className="maps-card" onClick={() => open("Navi")} aria-label="Start navigation"><MapPin/><span><b>Navigate</b><small>Tap to start</small></span><ChevronRight/></button>
+    <nav className="dock-hotspots" aria-label="App dock">
+      {dockItems.map(({label, icon: Icon, color}) => <button key={label} className={`dock-hotspot ${color}`} onClick={() => {
+        if (label === "Music") launchMusic();
+        else if (label === "Phone") launchPhone();
+        else open(label);
+      }} title={label}><span className="dock-icon"><Icon/></span><span>{label}</span></button>)}
+    </nav>
+    <div className="gps-toast"><LocateFixed/><span>{gpsMessage}</span></div>
+    {screen !== "Home" && <section className="screen-dialog" role="dialog" aria-modal="true" aria-label={`${screen} preview`}>
+      <button className="dialog-close" onClick={() => setScreen("Home")} aria-label="Close preview"><X/></button>
+      <div className="dialog-eyebrow">KITTA CAR DECK · PREVIEW</div><h2>{screen}</h2>
+             {screen === "Navi" ? <div className="navi-content">
+          <h3>Navigation</h3>
+          <div className="settings-status"><span>GPS location</span><b>{gpsCoords ? "AVAILABLE" : "UNAVAILABLE"}</b><small>{gpsCoords ? `${gpsCoords.latitude.toFixed(6)}, ${gpsCoords.longitude.toFixed(6)}` : "Current location is not available. Navigation opens without an origin."}</small></div>
+          <div className="settings-row telemetry-setting"><span><b>Destination</b><small>Address, place name, or latitude,longitude</small></span><input className="nav-destination" value={navDestination} onChange={event => setNavDestination(event.target.value)} placeholder="Enter destination" /></div>
+          <div className="settings-row telemetry-setting"><span><b>Navigation app</b><small>Choose the app to launch</small></span><div className="settings-options"><button className={navApp === "googleMaps" ? "selected" : ""} disabled={!googleInstalled} onClick={() => setNavApp("googleMaps")}>Google Maps</button><button className={navApp === "mappls" ? "selected" : ""} disabled={!mapplsInstalled} onClick={() => setNavApp("mappls")}>Mappls</button></div></div>
+          <div className="settings-row telemetry-setting"><span><small>{navStatus || "External apps open outside KittaCarDeck. No map SDK is embedded."}</small></span><div className="settings-options"><button className="settings-reset" disabled={navBusy || !selectedNavInstalled} onClick={() => void launchNavigation(navApp)}>{navBusy ? "Opening…" : "Start navigation"}</button></div></div>
+          <div className="settings-row telemetry-setting"><span><b>Shortcuts</b><small>Launch a navigation app directly</small></span><div className="settings-options"><button className="settings-reset" disabled={navBusy || !googleInstalled} onClick={() => void launchNavigation("googleMaps")}>Google Maps</button><button className="settings-reset" disabled={navBusy || !mapplsInstalled} onClick={() => void launchNavigation("mappls")}>Mappls</button></div></div>
+          {!googleInstalled && <div className="settings-status"><span>Google Maps</span><b>NOT INSTALLED</b><small>Install Google Maps to use this shortcut.</small></div>}
+          {!mapplsInstalled && <div className="settings-status"><span>Mappls</span><b>NOT INSTALLED</b><small>Install Mappls to use this shortcut.</small></div>}
+          {!hasBridge && <div className="settings-status"><span>Navigation</span><b>UNAVAILABLE</b><small>Navigation launch is available only in the Android app.</small></div>}
+        </div>
+       : screen === "Music" ? <><p>Now playing: Kesariya — Arijit Singh</p><button className="dialog-action" onClick={() => setPlaying(v => !v)}>{playing ? <Pause/> : <Play/>}{playing ? "Pause" : "Play"}</button><div className="settings-status"><span>Music app</span><b>{musicAvailable ? "AVAILABLE" : "NOT AVAILABLE"}</b><small>{musicStatus || (musicAvailable ? "Tap to launch the external music app." : "No music app detected.")}</small></div><div className="settings-options"><button className="settings-reset" disabled={!musicAvailable} onClick={launchMusic}>Launch music app</button></div></>
+       : screen === "Radio" ? <p>FM radio shortcut preview. Tuner integration depends on TS7 radio hardware.</p>
+       : screen === "Bluetooth" ? <p>Bluetooth / phone shortcut preview. Device pairing and call handling are not connected in this browser preview.</p>
+       : screen === "Phone" ? <><p>Phone shortcut. Open the dialer on the head unit.</p><div className="settings-status"><span>Phone app</span><b>{phoneAvailable ? "AVAILABLE" : "NOT AVAILABLE"}</b><small>{phoneStatus || (phoneAvailable ? "Tap to launch the external phone app." : "No phone app detected.")}</small></div><div className="settings-options"><button className="settings-reset" disabled={!phoneAvailable} onClick={launchPhone}>Launch phone app</button></div></>
+       : screen === "YouTube" ? <p>YouTube shortcut preview. Open the YouTube app on the head unit for playback.</p>
+       : screen === "Settings" ? <div className="settings-content">
+          <section className="settings-group"><h3>Vehicle gallery</h3>
+            <div className="vehicle-gallery" role="group" aria-label="Select vehicle">
+              {vehicles.map(item => <button key={item.id} className={`vehicle-option ${vehicle === item.id ? "selected" : ""}`} onClick={() => setVehicle(item.id)} aria-pressed={vehicle === item.id} title={item.name}>
+                <span className="vehicle-thumb"><img src={item.image} alt={`${item.name} rear view`} /></span>
+                <span className="vehicle-name">{item.name}</span>
+              </button>)}
+            </div>
+          </section>
+          <section className="settings-group"><h3>Vehicle lighting</h3>
+            <div className="settings-row telemetry-setting"><span><b>Lights</b><small>Manual control. Not synchronized with the vehicle light switch.</small></span><div className="settings-options"><button className={vehicleLightsOn ? "selected" : ""} onClick={() => setVehicleLightsOn(true)}>ON</button><button className={!vehicleLightsOn ? "selected" : ""} onClick={() => setVehicleLightsOn(false)}>OFF</button></div></div>
+            <div className="settings-row telemetry-setting"><span><small>The selected lighting state is preserved when you change the vehicle.</small></span></div>
+          </section>
+          <section className="settings-group"><h3>Trip history</h3>
+            <div className="settings-row telemetry-setting"><span><b>Current trip</b><small>{tripText} · {tripStartAt ? `started ${new Date(tripStartAt).toLocaleTimeString()}` : "not started"}</small></span><div className="settings-options"><button className="settings-reset" onClick={saveCurrentTrip}>Save trip</button><button className="settings-reset" onClick={resetTrip}><RotateCcw/> Reset trip</button></div></div>
+            {tripHistoryMessage && <div className="settings-status"><span>Trip history</span><b>{tripHistoryMessage.includes("saved") ? "SAVED" : "INFO"}</b><small>{tripHistoryMessage}</small></div>}
+            {tripHistory.map(trip => <div key={trip.id} className="settings-row telemetry-setting"><span><b>{trip.distanceKm.toFixed(2)} km</b><small>{new Date(trip.startAt).toLocaleString()} to {new Date(trip.endAt).toLocaleTimeString()} · {Math.round(trip.durationSeconds / 60)} min · avg {trip.averageSpeedKmh === null ? "N/A" : trip.averageSpeedKmh.toFixed(1)} km/h</small></span></div>)}
+            {tripHistory.length > 0 && <div className="settings-row telemetry-setting"><span><small>Saved trips use valid GPS data only.</small></span><div className="settings-options"><button className="settings-reset" onClick={() => setTripHistory([])}>Clear history</button></div></div>}
+          </section>
+          <section className="settings-group"><h3>Fuel log</h3>
+            <div className="settings-row telemetry-setting"><span><b>Add fuel entry</b><small>Manual record. Mileage is calculated from the entered distance.</small></span></div>
+            <div className="settings-row telemetry-setting"><span><b>Quantity (litres)</b></span><input className="nav-destination" value={fuelQuantity} onChange={event => setFuelQuantity(event.target.value)} placeholder="e.g. 35" /></div>
+            <div className="settings-row telemetry-setting"><span><b>Price per litre</b></span><input className="nav-destination" value={fuelPrice} onChange={event => setFuelPrice(event.target.value)} placeholder="e.g. 102.5" /></div>
+            <div className="settings-row telemetry-setting"><span><b>Distance since last fill (km)</b></span><input className="nav-destination" value={fuelDistance} onChange={event => setFuelDistance(event.target.value)} placeholder="optional" /></div>
+            <div className="settings-row telemetry-setting"><span><small>{fuelMessage || "Calculated mileage is not an ECU-measured value."}</small></span><div className="settings-options"><button className="settings-reset" onClick={addFuelEntry}>Add entry</button></div></div>
+            {fuelEntries.map(entry => <div key={entry.id} className="settings-row telemetry-setting"><span><b>{entry.totalCost.toFixed(2)}</b><small>{entry.date} · {entry.quantityLitres.toFixed(2)} L · {entry.pricePerLitre.toFixed(2)}/L{entry.distanceKm !== null ? ` · ${entry.distanceKm.toFixed(1)} km` : ""}{entry.calculatedMileageKml !== null ? ` · ${entry.calculatedMileageKml.toFixed(2)} km/L calculated` : ""}</small></span></div>)}
+            {fuelEntries.length > 0 && <div className="settings-row telemetry-setting"><span><small>ECU average mileage is shown separately in telemetry.</small></span><div className="settings-options"><button className="settings-reset" onClick={() => setFuelEntries([])}>Clear log</button></div></div>}
+          </section>
+          <section className="settings-group"><h3>Maintenance reminders</h3>
+            <div className="settings-row telemetry-setting"><span><b>Service description</b></span><input className="nav-destination" value={maintenanceDesc} onChange={event => setMaintenanceDesc(event.target.value)} placeholder="e.g. Oil change" /></div>
+            <div className="settings-row telemetry-setting"><span><b>Due date</b></span><input className="nav-destination" type="date" value={maintenanceDueDate} onChange={event => setMaintenanceDueDate(event.target.value)} /></div>
+            <div className="settings-row telemetry-setting"><span><b>Due distance (km)</b></span><input className="nav-destination" value={maintenanceDueDistance} onChange={event => setMaintenanceDueDistance(event.target.value)} placeholder="optional" /></div>
+            <div className="settings-row telemetry-setting"><span><small>{maintenanceMessage || "Reminders are stored locally."}</small></span><div className="settings-options"><button className="settings-reset" onClick={addMaintenanceReminder}>Add reminder</button></div></div>
+            {maintenanceItems.map(item => <div key={item.id} className="settings-row telemetry-setting"><span><b>{item.description}</b><small>Due {item.dueDate}{item.dueDistanceKm !== null ? ` · ${item.dueDistanceKm} km` : ""} · {item.status}</small></span></div>)}
+            {maintenanceItems.length > 0 && <div className="settings-row telemetry-setting"><span><small>Status is based on the due date.</small></span><div className="settings-options"><button className="settings-reset" onClick={() => setMaintenanceItems([])}>Clear reminders</button></div></div>}
+          </section>
+          <section className="settings-group"><h3>Display & Appearance</h3>
+            <div className="settings-row"><span>Speed unit</span><div className="settings-options"><button className={speedUnit === "kmh" ? "selected" : ""} onClick={() => setSpeedUnit("kmh")}>KM/H</button><button className={speedUnit === "mph" ? "selected" : ""} onClick={() => setSpeedUnit("mph")}>MPH</button></div></div>
+            <div className="settings-row"><span>Theme</span><div className="settings-options"><button className={theme === "dark" ? "selected" : ""} onClick={() => setTheme("dark")}>Dark</button><button className={theme === "light" ? "selected" : ""} onClick={() => setTheme("light")}>Light</button></div></div>
+            <div className="settings-row background-row"><span>Dashboard background</span><div className="settings-options"><button className={background === "sunset" ? "selected" : ""} onClick={() => setBackground("sunset")}>Sunset</button><button className={background === "night" ? "selected" : ""} onClick={() => setBackground("night")}>Night</button><button className={background === "day" ? "selected" : ""} onClick={() => setBackground("day")}>Day</button></div></div>
+            <div className="settings-row"><span>Clock format</span><div className="settings-options"><button className={clockFormat === "24h" ? "selected" : ""} onClick={() => setClockFormat("24h")}>24-hour</button><button className={clockFormat === "12h" ? "selected" : ""} onClick={() => setClockFormat("12h")}>12-hour</button></div></div>
+          </section>
+          <section className="settings-group"><h3>Telemetry</h3>
+            <div className="settings-row telemetry-setting"><span><b>Trip distance</b><small>{telemetry.tripSource === "obd" ? "OBD-II native trip counter" : telemetry.tripSource === "gps" ? "GPS calculated" : "Not available"} · {tripText}</small></span><button className="settings-reset" onClick={resetTrip}><RotateCcw/> Reset Trip</button></div>
+            <div className="settings-row telemetry-setting"><span><b>Fuel range</b><small>OBD-II ECU · {rangeText}{obdLive ? "" : " · ECU not connected"}</small></span></div>
+            <div className="settings-row telemetry-setting"><span><b>Average mileage</b><small>OBD-II ECU · {mileageText}{obdLive ? "" : " · ECU not connected"}</small></span></div>
+          </section>
+          <section className="settings-group"><h3>GPS & Vehicle</h3>
+            <div className="settings-status"><span>GPS status</span><b>{gpsState.toUpperCase()}</b><small>{gpsMessage}</small></div>
+          </section>
+          <section className="settings-group"><h3>OBD-II adapter</h3>
+            <div className="settings-status"><span>Connection status</span><b>{obdStateLabel(obdStatus.state)}</b><small>{obdStatus.message || (hasBridge ? "Select a paired Classic or Bluetooth LE ELM327 adapter." : "Native Bluetooth bridge is available only in the Android app.")}</small></div>
+            <div className="settings-row telemetry-setting"><span><b>Adapter type</b><small>{obdStatus.transport ? transportLabel(obdStatus.transport) : selectedObd ? transportLabel(selectedObd.transport) : "Not selected"}</small></span></div>
+            <div className="settings-row telemetry-setting"><span><b>Selected adapter</b><small>{obdStatus.adapterName && obdStatus.adapterAddress ? `${obdStatus.adapterName} · ${obdStatus.adapterAddress}` : selectedObd ? `${selectedObd.name} · ${selectedObd.address}` : "None selected"}</small></span></div>
+            <div className="settings-row telemetry-setting"><span><b>ECU communication</b><small>{obdStatus.ecuStatus === "ok" ? "Responding" : obdStatus.ecuStatus === "no_response" ? "No valid ECU response" : obdStatus.ecuStatus === "error" ? "Error" : "Not checked"}{obdStatus.adapterId ? ` · ${obdStatus.adapterId}` : ""}{obdStatus.protocol ? ` · ${obdStatus.protocol}` : ""}</small></span></div>
+            <div className="settings-row telemetry-setting"><span><b>Supported PIDs</b><small>{obdStatus.supportedPids.length > 0 ? describeSupportedPids(obdStatus.supportedPids) : "Not read yet"}</small></span></div>
+            <div className="settings-row telemetry-setting"><span><b>Last ECU response</b><small>{obdLastResponse === null ? "No valid response yet" : `${new Date(obdLastResponse).toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", second:"2-digit", hour12:clockFormat === "12h"})} · ${obdStale ? "STALE" : "FRESH"}`}</small></span></div>
+            {obdStatus.error && <div className="settings-status obd-error"><span>Connection error</span><b>ERROR</b><small>{obdStatus.error}</small></div>}
+            <div className="settings-row telemetry-setting"><span><small>{obdConnected ? "Live ECU data is arriving." : "Reconnect uses only the selected adapter."}</small></span>
+              <div className="settings-options">
+                <button className="settings-reset" disabled={(!selectedObd && !obdStatus.adapterAddress) || obdBusy} onClick={reconnectObd}><RotateCcw/> Reconnect</button>
+                <button className="settings-reset" disabled={obdStatus.state === "idle" || obdStatus.state === "disconnected"} onClick={disconnectObd}>Disconnect</button>
+              </div>
+            </div>
+            {obdDevices.map(device => {
+              const active = obdStatus.adapterAddress === device.address && obdStatus.transport === device.transport;
+              const selected = selectedObdKey === adapterKey(device);
+              return <div key={adapterKey(device)} className="settings-row telemetry-setting">
+                <span><b>{device.name}{selected ? " · SELECTED" : ""}</b><small>{transportLabel(device.transport)} · {device.address}{device.paired ? " · Paired" : " · Bluetooth LE scan"}</small></span>
+                <div className="settings-options">
+                  <button className={selected ? "selected" : ""} onClick={() => selectObdAdapter(device)}>Select</button>
+                  <button className="settings-reset" disabled={active && (obdBusy || obdConnected)} onClick={() => connectObdAdapter(device)}>{active && obdConnected ? "Connected" : active && obdBusy ? "Connecting…" : "Connect"}</button>
+                </div>
+              </div>;
+            })}
+            <div className="settings-row telemetry-setting"><span><small>{!hasBridge ? "Native Bluetooth bridge is available only in the Android app." : obdDevices.length === 0 ? "No paired adapters found. Pair a Classic ELM327 in Android Bluetooth settings, or scan for a Bluetooth LE adapter." : "Only the adapter you select here is used."}</small></span>
+              <div className="settings-options">
+                <button className="settings-reset" onClick={loadObdDevices}><RotateCcw/> Refresh</button>
+                {obdScanning ? <button className="settings-reset" onClick={stopObdScan}>Stop scan</button> : <button className="settings-reset" onClick={startObdScan}>Scan BLE</button>}
+              </div>
+            </div>
+            {obdScanMessage && <div className="settings-status"><span>Bluetooth LE scan</span><b>{obdScanning ? "SCANNING" : "IDLE"}</b><small>{obdScanMessage}</small></div>}
+          </section>
+          <section className="settings-group"><h3>Diagnostics</h3>
+            <div className="settings-row telemetry-setting"><span><b>Diagnostic trouble codes</b><small>{obdStatus.dtcMessage || "Read stored codes from the ECU (Mode 03)."}</small></span>
+              <div className="settings-options">
+                <button className="settings-reset" disabled={!obdConnected || obdDtcBusy} onClick={() => void readDtcCodes()}>Read codes</button>
+                <button className="settings-reset" disabled={!obdConnected || obdDtcBusy} onClick={() => void clearDtcCodes()}>Clear codes</button>
+              </div>
+            </div>
+            {obdStatus.dtcCodes.map(entry => <div key={entry.code} className="settings-row telemetry-setting"><span><b>{entry.code}</b><small>{entry.description}</small></span></div>)}
+            <div className="settings-row telemetry-setting"><span><small>Warning: clearing codes erases stored diagnostic information and freeze-frame data. Clear only after the fault is repaired.</small></span></div>
+          </section>
+        </div>
+       : <p>App launcher preview. Choose an app on your TS7 device.</p>}
+      {screen !== "Settings" && <button className="dialog-action" onClick={() => setScreen("Home")}>Return to Home</button>}
     </section>}
-
-    {view === "navigate" && <section className="feature-view nav-view">{pageHeading("TRIP PLANNER · SIMULATED", "Navigate")}<div className="nav-content"><div className="nav-destinations"><div className="section-label">SAVED PLACES</div>{places.map((place, index) => <button className="destination-row" key={place} onClick={() => startTrip(place)}><span className="destination-icon">{index === 0 ? <House size={19} /> : index === 3 ? <Fuel size={19} /> : <MapPinned size={19} />}</span><span><strong>{place}</strong><small>{["Your saved home", "Koramangala · saved", "Bengaluru airport", "Nearest fuel stop"][index]}</small></span><span className="destination-distance">{["18.6", "7.2", "12.4", "2.1"][index]} {unit}</span><ChevronRight size={17} /></button>)}</div><div className="route-panel"><div className="map-placeholder"><div className="map-road road-a"/><div className="map-road road-b"/><div className="map-road road-c"/><span className="map-pin start-pin"><CircleDot size={17} /></span><span className="map-pin end-pin"><Navigation size={17} /></span><span className="map-note">ROUTE PREVIEW · NO LIVE MAP</span></div>{tripActive ? <div className="route-summary"><span><strong>{distance(tripMiles)}</strong> {unit}</span><span>18 min · preview</span><button className="primary-button" onClick={() => navigate("home")}>Open guidance</button></div> : <div className="route-summary"><span>Select a saved place to preview your trip.</span></div>}</div></div><div className="sim-notice"><CircleDot size={14} /> Route guidance is illustrative only. Deck 7 does not use GPS or provide live navigation.</div></section>}
-
-    {view === "radio" && <section className="feature-view">{pageHeading("FM RECEIVER · SIMULATED", "Radio")}<div className="radio-content"><div className="tuner-panel"><div className="tuner-band"><Radio size={16} /> FM · BENGALURU</div><div className="frequency"><span>{frequency.toFixed(1)}</span><small>MHz</small></div><div className="station-name">{selectedStation}</div><div className="tuner-range"><span>87.5</span><input aria-label="FM frequency" type="range" min="87.5" max="108" step="0.1" value={frequency} onChange={event => changeFrequency(Number(event.target.value))} /><span>108</span></div><div className="tuner-controls"><button className="outline-button" onClick={() => changeFrequency(frequency - 0.1)}><ChevronLeft size={17} /> −0.1</button><button className="seek-button" onClick={() => { const next = stations.find(item => item.frequency > frequency) ?? stations[0]; changeFrequency(next.frequency); }}><RotateCw size={17} /> SEEK</button><button className="outline-button" onClick={() => changeFrequency(frequency + 0.1)}>+0.1 <ChevronRight size={17} /></button></div></div><div className="presets-panel"><div className="section-label">BENGALURU PRESETS <span>6 STATIONS</span></div><div className="station-grid">{stations.map(item => <button key={item.name} className={cx("station-tile", selectedStation === item.name && "selected")} onClick={() => { changeFrequency(item.frequency); setSelectedStation(item.name); }}><span>{item.name}</span><strong>{item.frequency.toFixed(1)}</strong><small>FM</small></button>)}</div><div className="sim-notice"><CircleDot size={14} /> Tuning is simulated. No tuner hardware connected.</div></div></div></section>}
-
-    {view === "music" && <section className="feature-view">{pageHeading("LOCAL DEMO PLAYER", "Music")}<div className="music-content"><div className="music-player-card"><div className="vinyl-wrap"><div className={cx("vinyl", isPlaying && "spinning")}><span className="vinyl-label"><Disc3 size={25} /></span></div></div><div className="music-track-title"><div className="eyebrow">NOW PLAYING · {tracks[trackIndex].artist.toUpperCase()}</div><h2>{tracks[trackIndex].title}</h2><span>Ambient demo · Synthesized in your browser</span></div><div className="progress-row"><span>{Math.floor(progress * 0.9 / 60)}:{String(Math.floor(progress * 0.9) % 60).padStart(2, "0")}</span><input aria-label="Track progress" type="range" min="0" max="100" value={progress} onChange={event => setProgress(Number(event.target.value))} /><span>1:30</span></div><div className="transport"><button aria-label="Previous track" onClick={() => selectTrack((trackIndex + tracks.length - 1) % tracks.length)}><SkipBack size={20} fill="currentColor" /></button><button className="transport-play" aria-label={isPlaying ? "Pause" : "Play"} onClick={() => void startAudio()}>{isPlaying ? <Pause size={23} fill="currentColor" /> : <Play size={23} fill="currentColor" />}</button><button aria-label="Next track" onClick={() => selectTrack((trackIndex + 1) % tracks.length)}><SkipForward size={20} fill="currentColor" /></button><span className="volume-inline"><Volume2 size={17} /><input aria-label="Music volume" type="range" min="0" max="100" value={musicVolume} onChange={event => { const value = Number(event.target.value); setMusicVolume(value); if (audioRef.current) audioRef.current.gain.gain.setTargetAtTime(value / 100 * 0.07, audioRef.current.ctx.currentTime, 0.04); }} /></span></div><div className="browser-audio-note"><Speaker size={14} /> Uses your browser audio · adjust volume before driving</div></div><div className="playlist"><div className="section-label">DEMO PLAYLIST <span>3 TRACKS</span></div>{tracks.map((track, index) => <button key={track.title} className={cx("track-row", index === trackIndex && "selected")} onClick={() => selectTrack(index)}><span className="track-index">{index === trackIndex && isPlaying ? <Waves size={15} /> : String(index + 1).padStart(2, "0")}</span><span><strong>{track.title}</strong><small>{track.artist} · {track.bpm} BPM</small></span>{index === trackIndex && <span className="track-active"><Check size={14} /></span>}</button>)}</div></div></section>}
-
-    {view === "phone" && <section className="feature-view">{pageHeading("BLUETOOTH PREVIEW · SIMULATED", "Phone")}<div className="phone-content"><div className="dial-card"><div className="section-label">DIAL PAD</div><div className="dial-number">{phoneNumber || <span>Enter a number</span>}</div><div className="dial-grid">{["1", "2", "3", "4", "5", "6", "7", "8", "9", "*", "0", "#"].map(key => <button key={key} onClick={() => setPhoneNumber(value => value + key)}>{key}</button>)}</div><div className="dial-actions"><button className="call-button" onClick={() => { setCallActive(value => !value); if (!callActive) { setCallSeconds(0); setRecentCalls(current => [`${phoneNumber || "Bluetooth demo"} · Now`, ...current.slice(0, 2)]); } }}><PhoneCall size={18} /> {callActive ? `${String(Math.floor(callSeconds / 60)).padStart(2, "0")}:${String(callSeconds % 60).padStart(2, "0")} · End` : "Start demo call"}</button><IconButton label="Clear number" onClick={() => setPhoneNumber("")}><X size={18} /></IconButton></div></div><div className="recents-card"><div className="section-label">RECENT CALLS <span>LOCAL PREVIEW</span></div>{recentCalls.map((item, index) => <div className="recent-row" key={`${item}-${index}`}><span className="recent-avatar"><Phone size={16} /></span><span><strong>{item.split(" · ")[0]}</strong><small>{item.split(" · ")[1]}</small></span><button onClick={() => setPhoneNumber(item.split(" · ")[0])}><PhoneCall size={16} /></button></div>)}<div className="sim-notice"><Bluetooth size={14} /> No real calls are placed.</div></div></div></section>}
-
-    {view === "climate" && <section className="feature-view">{pageHeading("CABIN CONTROLS · SIMULATED", "Climate")}<div className="climate-content"><div className="temp-pair">{[{ label: "DRIVER", value: driverTemp, set: setDriverTemp }, { label: "PASSENGER", value: passengerTemp, set: setPassengerTemp }].map(item => <div className="temp-card" key={item.label}><span className="section-label">{item.label}</span><div className="temp-readout"><Thermometer size={19} /><strong>{item.value}°</strong><span>C</span></div><div className="temp-actions"><button aria-label={`Lower ${item.label.toLowerCase()} temperature`} onClick={() => item.set(value => Math.max(16, value - 1))}><Minus size={17} /></button><div className="temp-scale"><span>16°</span><span>30°</span></div><button aria-label={`Raise ${item.label.toLowerCase()} temperature`} onClick={() => item.set(value => Math.min(30, value + 1))}><Plus size={17} /></button></div></div>)}</div><div className="climate-side"><div className="fan-card"><div><div className="section-label">FAN SPEED</div><strong className="fan-value">{fan}<small> / 7</small></strong></div><div className="fan-controls"><IconButton label="Reduce fan" onClick={() => setFan(value => Math.max(0, value - 1))}><Minus size={17} /></IconButton><div className="fan-bars">{Array.from({ length: 7 }, (_, i) => <span key={i} className={i < fan ? "on" : ""} />)}</div><IconButton label="Increase fan" onClick={() => setFan(value => Math.min(7, value + 1))}><Plus size={17} /></IconButton></div></div><div className="climate-toggles">{[{ id: "ac", label: "A/C", icon: Snowflake }, { id: "recirculate", label: "Recirculate", icon: RotateCw }, { id: "front", label: "Front defrost", icon: AirVent }, { id: "rear", label: "Rear defrost", icon: Waves }].map(item => { const Icon = item.icon; const active = climate[item.id as keyof typeof climate]; return <button key={item.id} className={cx("climate-toggle", active && "selected")} onClick={() => setClimate(value => ({ ...value, [item.id]: !value[item.id as keyof typeof value] }))}><Icon size={18} /><span>{item.label}</span><span className={cx("toggle-state", active && "on")}>{active ? "ON" : "OFF"}</span></button>; })}</div></div><div className="sim-notice"><Thermometer size={14} /> Display-only controls; not connected to vehicle climate.</div></div></section>}
-
-    {view === "vehicle" && <section className="feature-view">{pageHeading("LIVE-FEELING · SIMULATED", "Vehicle")}<div className="vehicle-content"><div className="speed-card"><div className="speed-ring" style={{ "--speed": `${telemetry.speed * 1.9}deg` } as React.CSSProperties}><span><strong>{telemetry.speed}</strong><small>{settings.miles ? "MPH" : "KM/H"}</small></span></div><div className="speed-foot"><span><Gauge size={16} /> ENGINE</span><strong>{telemetry.rpm.toLocaleString()} <small>RPM</small></strong></div></div><div className="vehicle-metrics">{[{ title: "Coolant", value: `${telemetry.coolant}°`, sub: "Engine temperature", icon: Thermometer, pct: telemetry.coolant / 120 * 100 }, { title: "Fuel", value: `${telemetry.fuel}%`, sub: "Tank level · simulated", icon: Fuel, pct: telemetry.fuel }, { title: "Voltage", value: "13.8 V", sub: "System voltage", icon: BatteryCharging, pct: 78 }, { title: "Odometer", value: "24,819", sub: settings.miles ? "miles · sample data" : "km · sample data", icon: Activity, pct: 45 }].map(metric => { const Icon = metric.icon; return <div className="metric-card" key={metric.title}><span className="metric-icon"><Icon size={17} /></span><div><span className="eyebrow">{metric.title}</span><strong>{metric.value}</strong><small>{metric.sub}</small></div><div className="metric-meter"><i style={{ width: `${metric.pct}%` }} /></div></div>; })}</div><div className="sim-notice"><Zap size={14} /> All readings are sample data and are not from the vehicle.</div></div></section>}
-
-    {view === "reverse" && <section className="feature-view reverse-view">{pageHeading("REAR VIEW · SIMULATED", "Reverse camera")}<div className="reverse-content"><div className="reverse-feed"><div className="reverse-banner"><span className="reverse-red-dot" /> REVERSE · LOOK AROUND BEFORE MOVING</div><div className="parking-lines"><span className="guide guide-left"/><span className="guide guide-mid"/><span className="guide guide-right"/><span className="range-line range-one"/><span className="range-line range-two"/><span className="range-line range-three"/></div><div className="reverse-obstacle"><span /> CAMERA PREVIEW · NO INPUT</div></div><div className="reverse-foot"><span><CircleDot size={15} /> Guidance overlay preview</span><button className="outline-button" onClick={() => navigate("home")}>Return home</button></div></div></section>}
-
-    {view === "equalizer" && <section className="feature-view">{pageHeading("AUDIO PROFILE · ILLUSTRATIVE", "Equalizer")}<div className="eq-content"><div className="eq-presets">{["Flat", "Vocal", "Bass"].map(name => <button key={name} className={cx("eq-preset", eqLabel === name && "selected")} onClick={() => { setEqLabel(name); setEq(name === "Flat" ? [0, 0, 0, 0, 0, 0, 0] : name === "Vocal" ? [-1, 0, 1, 2, 2, 1, 0] : [3, 2, 0, -1, 0, 1, 2]); }}>{name}</button>)}</div><div className="eq-sliders">{["60", "150", "400", "1k", "2.4k", "6k", "12k"].map((band, index) => <label className="eq-band" key={band}><span>{index === 6 ? "+6" : "+6"}</span><input aria-label={`${band} Hz band`} type="range" min="-6" max="6" value={eq[index]} onChange={event => { const values = [...eq]; values[index] = Number(event.target.value); setEq(values); setEqLabel("Custom"); }} /><span>{band} Hz</span></label>)}</div><div className="balance-row"><label>FADE <input type="range" min="-10" max="10" defaultValue="0" /><span>F</span><b>0</b><span>R</span></label><label>BALANCE <input type="range" min="-10" max="10" defaultValue="0" /><span>L</span><b>0</b><span>R</span></label></div><div className="sim-notice"><SlidersHorizontal size={14} /> Settings are visual only and do not process audio.</div></div></section>}
-
-    {view === "apps" && <section className="feature-view">{pageHeading("YOUR TS7 HOME", "Apps", false)}<div className="apps-content"><div className="apps-grid">{appViews.filter(item => item.id !== "settings").map(item => { const Icon = item.icon; return <button key={item.id} className="app-tile" onClick={() => navigate(item.id)}><span className="app-icon"><Icon size={22} /></span><span><strong>{item.label}</strong><small>{item.sub}</small></span><ChevronRight size={17} /></button>; })}</div><button className="settings-banner" onClick={() => navigate("settings")}><span className="app-icon"><Settings2 size={21} /></span><span><strong>Apps & settings</strong><small>Clock, units, dock, appearance and panel size</small></span><ChevronRight size={18} /></button><div className="app-disclaimer"><span className="sim-badge">BROWSER LAUNCHER</span><span>Not a replacement Android home app · no vehicle integrations</span></div></div></section>}
-
-    {view === "settings" && <section className="feature-view">{pageHeading("PERSONALIZE THIS DEVICE", "Settings")}<div className="settings-content"><div className="settings-column"><div className="settings-group"><div className="section-label">DISPLAY</div><div className="setting-row"><span><Clock3 size={17} /> Clock format</span><button className="seg-control" onClick={() => patchSettings({ clock24: !settings.clock24 })}><span className={!settings.clock24 ? "selected" : ""}>12h</span><span className={settings.clock24 ? "selected" : ""}>24h</span></button></div><div className="setting-row"><span><Navigation size={17} /> Distance units</span><button className="seg-control" onClick={() => patchSettings({ miles: !settings.miles })}><span className={!settings.miles ? "selected" : ""}>km</span><span className={settings.miles ? "selected" : ""}>mi</span></button></div><div className="setting-row"><span>{settings.night ? <Moon size={17} /> : <Sun size={17} />} Appearance</span><button className={cx("switch", settings.night && "on")} onClick={() => patchSettings({ night: !settings.night })}><span /></button></div><div className="setting-row"><span><CarFront size={17} /> TS7 panel preset</span><select value={settings.preset} onChange={event => patchSettings({ preset: event.target.value })}><option>1024 × 600</option><option>1280 × 720</option><option>1920 × 720</option></select></div></div><div className="settings-group"><div className="section-label">DOCK ORDER <span>USE ARROWS TO REORDER</span></div>{settings.dock.map((id, index) => <div className="dock-edit-row" key={`${id}-${index}`}><span className="dock-edit-index">0{index + 1}</span><span>{dockLabel[id] ?? id}</span><div><button aria-label={`Move ${dockLabel[id]} left`} disabled={index === 0} onClick={() => { const dock = [...settings.dock]; [dock[index - 1], dock[index]] = [dock[index], dock[index - 1]]; patchSettings({ dock }); }}><ChevronLeft size={16} /></button><button aria-label={`Move ${dockLabel[id]} right`} disabled={index === settings.dock.length - 1} onClick={() => { const dock = [...settings.dock]; [dock[index + 1], dock[index]] = [dock[index], dock[index + 1]]; patchSettings({ dock }); }}><ChevronRight size={16} /></button></div></div>)}</div></div><div className="settings-side"><div className="settings-group"><div className="section-label">QUICK CONTROL DEFAULTS</div><label className="setting-slider"><span><Sun size={16} /> Brightness <b>{settings.brightness}%</b></span><input type="range" min="20" max="100" value={settings.brightness} onChange={event => patchSettings({ brightness: Number(event.target.value) })} /></label><label className="setting-slider"><span><Volume2 size={16} /> System volume <b>{settings.volume}%</b></span><input type="range" min="0" max="100" value={settings.volume} onChange={event => patchSettings({ volume: Number(event.target.value) })} /></label></div><div className="local-note"><Check size={16} /><div><strong>Saved on this device</strong><span>No account. Preferences stay in this browser.</span></div></div><div className="sim-notice"><Wifi size={14} /> GPS, radio, climate, phone and reverse camera are not hardware-connected.</div></div></div></section>}
-
-    {quickOpen && <><button className="sheet-backdrop" aria-label="Close quick controls" onClick={() => setQuickOpen(false)} /><section className="quick-sheet"><div className="sheet-handle" /><div className="sheet-heading"><div><span className="eyebrow">DECK 7 CONTROLS</span><h2>Quick settings</h2></div><IconButton label="Close quick controls" onClick={() => setQuickOpen(false)}><X size={19} /></IconButton></div><label className="quick-slider"><span><Sun size={17} /> Brightness <b>{quickBrightness}%</b></span><input type="range" min="20" max="100" value={quickBrightness} onChange={event => { const value = Number(event.target.value); setQuickBrightness(value); patchSettings({ brightness: value }); }} /></label><label className="quick-slider"><span><Volume2 size={17} /> System volume <b>{settings.volume}%</b></span><input type="range" min="0" max="100" value={settings.volume} onChange={event => patchSettings({ volume: Number(event.target.value) })} /></label><div className="quick-toggles"><button onClick={() => toggleConnection("wifi")} className={settings.connections.wifi ? "selected" : ""}><Wifi size={18} />Wi-Fi<span>{settings.connections.wifi ? "ON" : "OFF"}</span></button><button onClick={() => toggleConnection("bluetooth")} className={settings.connections.bluetooth ? "selected" : ""}><Bluetooth size={18} />Bluetooth<span>{settings.connections.bluetooth ? "ON" : "OFF"}</span></button><button onClick={() => toggleConnection("gps")} className={settings.connections.gps ? "selected" : ""}><CircleDot size={18} />GPS<span>{settings.connections.gps ? "ON" : "OFF"}</span></button><button onClick={() => patchSettings({ night: !settings.night })} className={settings.night ? "selected" : ""}>{settings.night ? <Moon size={18} /> : <Sun size={18} />}Night mode<span>{settings.night ? "ON" : "OFF"}</span></button></div><div className="sheet-footnote"><Power size={14} /> Connection switches only change this browser preview.</div></section></>}
   </main>;
 }

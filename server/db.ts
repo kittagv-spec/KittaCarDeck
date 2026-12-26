@@ -1,8 +1,7 @@
-import { and, eq, isNull } from "drizzle-orm";
+import { eq } from "drizzle-orm";
 import { drizzle } from "drizzle-orm/mysql2";
 import mysql from "mysql2/promise";
 import { InsertUser, users } from "../drizzle/schema";
-import { ENV } from './_core/env';
 
 // The managed database closes a connection after about 340 seconds without
 // traffic, and TCP keep-alive does not prevent it. Keep this pool when changing
@@ -63,12 +62,6 @@ export async function getDb() {
   return _db;
 }
 
-function getAffectedRows(result: unknown): number {
-  const header = Array.isArray(result) ? result[0] : result;
-  const affectedRows = (header as { affectedRows?: unknown } | null)?.affectedRows;
-  return typeof affectedRows === "number" ? affectedRows : 0;
-}
-
 function isDuplicateEntryError(error: unknown): boolean {
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current && typeof current === "object"; depth++) {
@@ -107,7 +100,7 @@ function buildUserWrite(user: InsertUser): {
   };
   const updateSet: Record<string, unknown> = {};
 
-  const textFields = ["name", "email", "loginMethod", "teamRole"] as const;
+  const textFields = ["name", "email", "loginMethod"] as const;
   type TextField = (typeof textFields)[number];
 
   const assignNullable = (field: TextField) => {
@@ -127,9 +120,6 @@ function buildUserWrite(user: InsertUser): {
   if (user.role !== undefined) {
     values.role = user.role;
     updateSet.role = user.role;
-  } else if (user.openId === ENV.ownerOpenId) {
-    values.role = 'admin';
-    updateSet.role = 'admin';
   }
 
   if (!values.lastSignedIn) {
@@ -160,8 +150,8 @@ export async function upsertUser(user: InsertUser): Promise<void> {
   }
 }
 
-// First-time JWT/Preview sync: insert only when absent so a concurrent OAuth or
-// first sync on another instance is never overwritten.
+// First-time insert: insert only when absent so a concurrent first sync on
+// another instance is never overwritten.
 export async function createUserIfAbsent(
   user: InsertUser,
 ): Promise<{ inserted: boolean }> {
@@ -192,24 +182,6 @@ export async function getUserByOpenId(openId: string) {
   const result = await db.select().from(users).where(eq(users.openId, openId)).limit(1);
 
   return result.length > 0 ? result[0] : undefined;
-}
-
-// Conditional role update: called only when teamRole changes or 401 clears it,
-// so unchanged refreshes never write DB or invalidate other instances' TTL.
-// The existing unique openId bounds this update to at most one row.
-export async function updateUserTeamRole(
-  openId: string,
-  expectedRole: string | null,
-  teamRole: string | null,
-  lastSignedIn: Date,
-): Promise<{ updated: boolean }> {
-  const db = await getDb();
-  if (!db) throw new Error("Database is not available");
-  const result = await db.update(users).set({ teamRole, lastSignedIn }).where(and(
-    eq(users.openId, openId),
-    expectedRole === null ? isNull(users.teamRole) : eq(users.teamRole, expectedRole),
-  ));
-  return { updated: getAffectedRows(result) === 1 };
 }
 
 // TODO: add feature queries here as your schema grows.

@@ -9,6 +9,21 @@ build/
 
 # Environment variables
 .env
+
+# Android signing (never commit)
+*.jks
+*.keystore
+*.p12
+keystore.properties
+local.properties
+
+# Android build outputs and caches
+android/.gradle/
+android/build/
+android/app/build/
+
+# Generated web assets copied into Android (rebuilt by build-android.ps1)
+android/app/src/main/assets/www/
 .env.local
 .env.development.local
 .env.test.local
@@ -109,5 +124,3 @@ temp/
 # Webdev artifacts (checkpoint zips, migrations, etc.)
 .webdev/
 
-# Manus version file (auto-generated, not part of source)
-client/public/__manus__/version.json
