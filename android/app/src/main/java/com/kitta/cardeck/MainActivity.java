@@ -5,30 +5,54 @@ import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageManager;
-import android.net.Uri;
+import android.content.pm.ResolveInfo;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.graphics.drawable.Drawable;
 import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.net.Uri;
+import android.os.Build;
 import android.os.Bundle;
+import android.util.Base64;
+import android.view.WindowManager;
 import android.webkit.GeolocationPermissions;
 import android.webkit.JavascriptInterface;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
+import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
+
 import androidx.core.app.ActivityCompat;
+import androidx.core.graphics.Insets;
+import androidx.core.view.ViewCompat;
+import androidx.core.view.WindowCompat;
+import androidx.core.view.WindowInsetsCompat;
+import androidx.core.view.WindowInsetsControllerCompat;
+
+import org.json.JSONArray;
 import org.json.JSONObject;
+
 import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URLDecoder;
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 
 public class MainActivity extends Activity {
     private WebView webView;
+    private FrameLayout rootView;
     private ObdBridge obdBridge;
     private LocationManager locationManager;
     private LocationListener gpsListener;
@@ -40,12 +64,28 @@ public class MainActivity extends Activity {
 
     @Override public void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        getWindow().getDecorView().setSystemUiVisibility(5894 | 512 | 1024 | 4096);
+        applyFullscreen();
+
+        rootView = new FrameLayout(this);
+        rootView.setBackgroundColor(0xFF061020);
+
         webView = new WebView(this);
-        webView.getSettings().setJavaScriptEnabled(true);
-        webView.getSettings().setDomStorageEnabled(true);
-        webView.getSettings().setGeolocationEnabled(true);
-        webView.getSettings().setAllowFileAccess(false);
+        webView.setBackgroundColor(0xFF061020);
+        webView.setLayoutParams(new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+        WebSettings settings = webView.getSettings();
+        settings.setJavaScriptEnabled(true);
+        settings.setDomStorageEnabled(true);
+        settings.setGeolocationEnabled(true);
+        settings.setAllowFileAccess(false);
+        settings.setAllowContentAccess(false);
+        settings.setAllowFileAccessFromFileURLs(false);
+        settings.setAllowUniversalAccessFromFileURLs(false);
+        settings.setUseWideViewPort(true);
+        settings.setLoadWithOverviewMode(true);
+        settings.setSupportZoom(false);
+        settings.setBuiltInZoomControls(false);
+        settings.setDisplayZoomControls(false);
         webView.setWebChromeClient(new WebChromeClient() {
             @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
                 if (hasLocationPermission()) {
@@ -72,13 +112,50 @@ public class MainActivity extends Activity {
         });
         obdBridge = new ObdBridge(this, this::callback);
         webView.addJavascriptInterface(new CarDeckBridge(), "KittaNative");
-        setContentView(webView);
+        rootView.addView(webView);
+
+        // Keep the WebView full-screen and above the IME when the keyboard opens.
+        ViewCompat.setOnApplyWindowInsetsListener(rootView, (view, windowInsets) -> {
+            Insets ime = windowInsets.getInsets(WindowInsetsCompat.Type.ime());
+            view.setPadding(0, 0, 0, ime.bottom);
+            return windowInsets;
+        });
+        setContentView(rootView);
+        ViewCompat.requestApplyInsets(rootView);
+
         // Serve the bundled assets from a local HTTPS origin instead of file://.
         // file:// blocks ES module scripts (CORS) and breaks absolute paths like
         // /assets/... which caused a white screen and 404s.
         webView.loadUrl(APP_START_URL);
         locationManager = (LocationManager)getSystemService(Context.LOCATION_SERVICE);
         requestPermissionsIfNeeded();
+    }
+
+    private void applyFullscreen() {
+        WindowCompat.setDecorFitsSystemWindows(getWindow(), false);
+        if (Build.VERSION.SDK_INT >= 28) {
+            WindowManager.LayoutParams params = getWindow().getAttributes();
+            params.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(params);
+        }
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), getWindow().getDecorView());
+        if (controller != null) {
+            controller.setSystemBarsBehavior(WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+            controller.hide(WindowInsetsCompat.Type.systemBars());
+        }
+    }
+
+    @Override public void onWindowFocusChanged(boolean hasFocus) {
+        super.onWindowFocusChanged(hasFocus);
+        if (hasFocus) applyFullscreen();
+    }
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration newConfig) {
+        super.onConfigurationChanged(newConfig);
+        if (rootView != null) {
+            rootView.requestLayout();
+            ViewCompat.requestApplyInsets(rootView);
+        }
     }
 
     private WebResourceResponse serveAsset(String path) {
@@ -134,6 +211,103 @@ public class MainActivity extends Activity {
             if (android.os.Build.VERSION.SDK_INT >= 31) {
                 ActivityCompat.requestPermissions(this, new String[]{Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN}, 21);
             }
+        }
+    }
+
+    // Enumerates launchable apps using the launcher intent. The manifest <queries>
+    // declaration makes these apps visible on Android 11 without QUERY_ALL_PACKAGES.
+    private String listInstalledApps() {
+        try {
+            Intent launcher = new Intent(Intent.ACTION_MAIN);
+            launcher.addCategory(Intent.CATEGORY_LAUNCHER);
+            PackageManager pm = getPackageManager();
+            List<ResolveInfo> infos = pm.queryIntentActivities(launcher, PackageManager.MATCH_DEFAULT_ONLY);
+            String ownPackage = getPackageName();
+            Map<String, JSONObject> byPackage = new LinkedHashMap<>();
+            for (ResolveInfo info : infos) {
+                if (info == null || info.activityInfo == null) continue;
+                String packageName = info.activityInfo.packageName;
+                if (packageName == null || packageName.equals(ownPackage) || byPackage.containsKey(packageName)) continue;
+                String label = "";
+                try {
+                    CharSequence rawLabel = info.loadLabel(pm);
+                    label = rawLabel == null ? "" : rawLabel.toString().trim();
+                } catch (Exception ignored) { }
+                if (label.isEmpty()) label = packageName;
+                JSONObject item = new JSONObject();
+                item.put("packageName", packageName);
+                item.put("label", label);
+                item.put("icon", iconToDataUrl(info.loadIcon(pm)));
+                byPackage.put(packageName, item);
+            }
+            List<JSONObject> list = new ArrayList<>(byPackage.values());
+            Collections.sort(list, new Comparator<JSONObject>() {
+                @Override public int compare(JSONObject a, JSONObject b) {
+                    String la = a.optString("label", "").toLowerCase();
+                    String lb = b.optString("label", "").toLowerCase();
+                    int result = la.compareTo(lb);
+                    if (result != 0) return result;
+                    return a.optString("packageName", "").compareTo(b.optString("packageName", ""));
+                }
+            });
+            JSONArray array = new JSONArray();
+            for (JSONObject item : list) array.put(item);
+            return array.toString();
+        } catch (Exception e) {
+            return "[]";
+        }
+    }
+
+    private String iconToDataUrl(Drawable drawable) {
+        if (drawable == null) return "";
+        try {
+            int size = 64;
+            Bitmap bitmap = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888);
+            Canvas canvas = new Canvas(bitmap);
+            drawable.setBounds(0, 0, size, size);
+            drawable.draw(canvas);
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+            bitmap.compress(Bitmap.CompressFormat.PNG, 100, out);
+            bitmap.recycle();
+            return "data:image/png;base64," + Base64.encodeToString(out.toByteArray(), Base64.NO_WRAP);
+        } catch (Exception e) {
+            return "";
+        }
+    }
+
+    private String appLaunchResult(boolean ok, String packageName, String message) {
+        try {
+            JSONObject result = new JSONObject();
+            result.put("ok", ok);
+            result.put("packageName", packageName == null ? "" : packageName);
+            result.put("message", message == null ? "" : message);
+            return result.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false,\"packageName\":\"\",\"message\":\"Could not open the app.\"}";
+        }
+    }
+
+    private String launchInstalledApp(String packageName) {
+        try {
+            String pkg = packageName == null ? "" : packageName.trim();
+            if (pkg.isEmpty()) return appLaunchResult(false, "", "No app was selected.");
+            if (pkg.equals(getPackageName())) return appLaunchResult(false, pkg, "KittaCarDeck is already open.");
+            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            if (launch == null) return appLaunchResult(false, pkg, "This app cannot be opened.");
+            launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+            startActivity(launch);
+            return appLaunchResult(true, pkg, "App opened.");
+        } catch (Exception e) {
+            return appLaunchResult(false, packageName == null ? "" : packageName, "Could not open this app.");
+        }
+    }
+
+    private boolean isLaunchableApp(String packageName) {
+        try {
+            if (packageName == null || packageName.trim().isEmpty()) return false;
+            return getPackageManager().getLaunchIntentForPackage(packageName.trim()) != null;
+        } catch (Exception e) {
+            return false;
         }
     }
 
@@ -212,6 +386,32 @@ public class MainActivity extends Activity {
             obdBridge.send(command, requestId);
         }
 
+        // Native app drawer.
+        @JavascriptInterface public String getInstalledApps() {
+            return listInstalledApps();
+        }
+        @JavascriptInterface public String launchApp(String packageName) {
+            return launchInstalledApp(packageName);
+        }
+        @JavascriptInterface public boolean isAppAvailable(String packageName) {
+            return isLaunchableApp(packageName);
+        }
+
+        // Dedicated embedded WebView browser.
+        @JavascriptInterface public String browserOpen(String url) {
+            try {
+                Intent intent = new Intent(MainActivity.this, BrowserActivity.class);
+                if (url != null && !url.trim().isEmpty()) {
+                    intent.putExtra(BrowserActivity.EXTRA_URL, url.trim());
+                }
+                intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                startActivity(intent);
+                return navResult(true, "browser", "Browser opened.");
+            } catch (Exception e) {
+                return navResult(false, "browser", "Could not open the browser.");
+            }
+        }
+
         // External navigation. KittaCarDeck only launches an already installed app.
         @JavascriptInterface public String navGetAvailableApps() {
             try {
@@ -268,6 +468,8 @@ public class MainActivity extends Activity {
                 return true;
             } catch (PackageManager.NameNotFoundException e) {
                 return false;
+            } catch (Exception e) {
+                return isLaunchableApp(packageName);
             }
         }
 

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from "react";
 import {
-  Bluetooth, CarFront, CloudSun, Gauge, Grid3X3, House, MapPin,
-  Music2, Navigation, Phone, Radio, Settings, Wifi, Youtube,
-  ChevronRight, Play, Pause, X, Signal, LocateFixed, RotateCcw,
+  Bluetooth, CarFront, CloudSun, Gauge, Grid3X3, Globe, House, MapPin,
+  Music2, Navigation, Phone, Radio, RefreshCw, Search, Settings, Wifi, Youtube,
+  ChevronRight, Play, X, Signal, LocateFixed, RotateCcw,
 } from "lucide-react";
 import "./KittaCarDeck.css";
 import {
@@ -24,8 +24,14 @@ import {
   trySaveTrip, tryAddFuelEntry, tryAddMaintenanceReminder,
   type TripRecord, type FuelEntry, type MaintenanceItem,
 } from "@/lib/vehicleFeatures";
+import {
+  parseInstalledApps, filterInstalledApps, findAppByKeywords, parseAppLaunchResult,
+  type InstalledApp,
+} from "@/lib/apps";
+import { resolveAddressInput } from "@/lib/browser";
 
-type Screen = "Home" | "Navi" | "Music" | "Radio" | "Bluetooth" | "Phone" | "YouTube" | "Apps" | "Settings";
+type Screen = "Home" | "Navi" | "Apps" | "Settings";
+type DockAction = "Navi" | "Music" | "Radio" | "Bluetooth" | "Phone" | "YouTube" | "Browser" | "Apps";
 type SpeedUnit = "kmh" | "mph";
 type Theme = "dark" | "light";
 type Background = "sunset" | "night" | "day";
@@ -65,11 +71,11 @@ function loadJson<T>(key: string, fallback: T): T {
 const sideItems: { label: Screen; icon: typeof House }[] = [
   { label: "Home", icon: House }, { label: "Settings", icon: Settings },
 ];
-const dockItems: { label: Screen; icon: typeof Navigation; color: string }[] = [
+const dockItems: { label: DockAction; icon: typeof Navigation; color: string }[] = [
   { label: "Navi", icon: MapPin, color: "maps" }, { label: "Music", icon: Music2, color: "music" },
   { label: "Radio", icon: Radio, color: "radio" }, { label: "Bluetooth", icon: Bluetooth, color: "bluetooth" },
   { label: "Phone", icon: Phone, color: "phone" }, { label: "YouTube", icon: Youtube, color: "youtube" },
-  { label: "Apps", icon: Grid3X3, color: "apps" },
+  { label: "Browser", icon: Globe, color: "browser" }, { label: "Apps", icon: Grid3X3, color: "apps" },
 ];
 const adapterKey = (adapter: { transport: ObdTransportKind; address: string }) => `${adapter.transport}:${adapter.address}`;
 function mergeAdapters(...lists: ObdAdapterInfo[][]): ObdAdapterInfo[] {
@@ -91,7 +97,6 @@ const obdStateLabel = (state: ObdEngineStatus["state"]): string => ({
 export default function Home() {
   const [screen, setScreen] = useState<Screen>("Home");
   const [clock, setClock] = useState(new Date());
-  const [playing, setPlaying] = useState(true);
   const [floatSpeedKmh, setFloatSpeedKmh] = useState<number | null>(null);
   const [gpsTripKm, setGpsTripKm] = useState<number | null>(null);
   const [obd, setObd] = useState<ObdTelemetry | null>(null);
@@ -119,10 +124,11 @@ export default function Home() {
   const [gpsMessage, setGpsMessage] = useState("Waiting for device GPS permission and fix");
   const [lastGpsSpeedAt, setLastGpsSpeedAt] = useState<number | null>(null);
   const [vehicleLightsOn, setVehicleLightsOn] = useState<boolean>(() => localStorage.getItem("kittadeck-vehicle-lights") === "true");
-  const [musicAvailable, setMusicAvailable] = useState(false);
-  const [phoneAvailable, setPhoneAvailable] = useState(false);
-  const [musicStatus, setMusicStatus] = useState("");
-  const [phoneStatus, setPhoneStatus] = useState("");
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+  const [appsQuery, setAppsQuery] = useState("");
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [appsMessage, setAppsMessage] = useState("");
+  const [notice, setNotice] = useState<{ message: string; actionLabel?: string; action?: () => void } | null>(null);
   const [tripHistory, setTripHistory] = useState<TripRecord[]>(() => loadJson("kittadeck-trip-history", []));
   const [tripStartAt, setTripStartAt] = useState<number | null>(null);
   const [lastSavedTripStart, setLastSavedTripStart] = useState<number | null>(null);
@@ -364,10 +370,107 @@ export default function Home() {
     setMaintenanceDueDistance("");
     setMaintenanceMessage("Maintenance reminder saved locally.");
   };
+  const showNotice = (message: string, actionLabel?: string, action?: () => void) => {
+    setNotice({ message, actionLabel, action });
+  };
+  const readInstalledApps = (): InstalledApp[] => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.getInstalledApps !== "function") return [];
+    try { return parseInstalledApps(bridge.getInstalledApps()); } catch { return []; }
+  };
+  const refreshInstalledApps = (): InstalledApp[] => {
+    if (getKittaNative() === null) {
+      setInstalledApps([]);
+      setAppsMessage("The app drawer is available only in the Android app.");
+      return [];
+    }
+    setAppsLoading(true);
+    const apps = readInstalledApps();
+    setInstalledApps(apps);
+    setAppsMessage(apps.length === 0 ? "No launchable apps were found." : "");
+    setAppsLoading(false);
+    return apps;
+  };
+  const openBrowser = (url?: string) => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.browserOpen !== "function") {
+      showNotice("Browser is available only in the Android app.");
+      return;
+    }
+    try {
+      let targetUrl = "";
+      if (url && url.trim().length > 0) {
+        const resolved = resolveAddressInput(url);
+        if (resolved.type !== "empty") targetUrl = resolved.url;
+      }
+      const result = JSON.parse(bridge.browserOpen(targetUrl));
+      if (!result.ok) showNotice(result.message || "Could not open the browser.");
+    } catch {
+      showNotice("Could not open the browser.");
+    }
+  };
+  const launchAppPackage = (app: InstalledApp): boolean => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.launchApp !== "function") {
+      showNotice("App launch is available only in the Android app.");
+      return false;
+    }
+    try {
+      const result = parseAppLaunchResult(bridge.launchApp(app.packageName));
+      if (!result.ok) showNotice(result.message || `Could not open ${app.label}.`, "Open Apps", () => setScreen("Apps"));
+      return result.ok;
+    } catch {
+      showNotice(`Could not open ${app.label}.`);
+      return false;
+    }
+  };
+  const launchFeatureApp = (keywords: string[], featureName: string, fallback?: () => void, fallbackLabel?: string): boolean => {
+    const app = findAppByKeywords(readInstalledApps(), keywords);
+    if (!app) {
+      showNotice(`${featureName} app was not found on this device.`, fallbackLabel, fallback);
+      return false;
+    }
+    return launchAppPackage(app);
+  };
+  const launchYouTube = () => {
+    const app = findAppByKeywords(readInstalledApps(), ["youtube"]);
+    if (app && launchAppPackage(app)) return;
+    showNotice("Opening YouTube in KittaCarDeck Browser.");
+    openBrowser("https://www.youtube.com");
+  };
+  const launchMusic = () => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.launchMusic !== "function") {
+      showNotice("Music app launch is available only in the Android app.");
+      return;
+    }
+    try {
+      const result = JSON.parse(bridge.launchMusic());
+      if (!result.ok) showNotice(result.message || "Could not open the music app.", "Open Apps", () => setScreen("Apps"));
+    } catch {
+      showNotice("Could not open the music app.");
+    }
+  };
+  const launchPhone = () => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.launchPhone !== "function") {
+      showNotice("Phone app launch is available only in the Android app.");
+      return;
+    }
+    try {
+      const result = JSON.parse(bridge.launchPhone());
+      if (!result.ok) showNotice(result.message || "Could not open the phone app.", "Open Apps", () => setScreen("Apps"));
+    } catch {
+      showNotice("Could not open the phone app.");
+    }
+  };
+  const launchRadio = () => launchFeatureApp(["fm radio", "radio", "tuner"], "Radio", () => setScreen("Apps"), "Open Apps");
+  const launchBluetooth = () => launchFeatureApp(["bluetooth", "bt handset", "bt phone"], "Bluetooth", () => setScreen("Apps"), "Open Apps");
   const launchNavigation = async (appId: NavigationAppId) => {
     const bridge = getKittaNative();
     if (!bridge || typeof bridge.navLaunch !== "function") {
       setNavStatus("Navigation launch is available only in the Android app.");
+      showNotice("Navigation launch is available only in the Android app.");
       return;
     }
     setNavBusy(true);
@@ -378,61 +481,43 @@ export default function Home() {
         : buildMapplsUrl(navDestination, gpsCoords);
       const result = parseNavigationLaunchResult(bridge.navLaunch(appId, url));
       setNavStatus(result.message);
-      if (!result.ok) {
-        const fallbackId: NavigationAppId = appId === "googleMaps" ? "mappls" : "googleMaps";
-        const fallbackInstalled = navAvailability.some(item => item.id === fallbackId && item.installed);
-        if (fallbackInstalled) {
-          setNavStatus(`${appId === "googleMaps" ? "Google Maps" : "Mappls"} could not open. Trying ${fallbackId === "googleMaps" ? "Google Maps" : "Mappls"}…`);
-          const fallbackUrl = fallbackId === "googleMaps"
-            ? buildGoogleMapsUrl(navDestination, gpsCoords)
-            : buildMapplsUrl(navDestination, gpsCoords);
-          const fallbackResult = parseNavigationLaunchResult(bridge.navLaunch(fallbackId, fallbackUrl));
-          setNavStatus(fallbackResult.message);
-          if (fallbackResult.ok) setNavApp(fallbackId);
-        }
-      } else {
+      if (result.ok) {
         setNavApp(appId);
+        return;
       }
+      const fallbackId: NavigationAppId = appId === "googleMaps" ? "mappls" : "googleMaps";
+      if (navAvailability.some(item => item.id === fallbackId && item.installed)) {
+        const fallbackUrl = fallbackId === "googleMaps"
+          ? buildGoogleMapsUrl(navDestination, gpsCoords)
+          : buildMapplsUrl(navDestination, gpsCoords);
+        const fallbackResult = parseNavigationLaunchResult(bridge.navLaunch(fallbackId, fallbackUrl));
+        setNavStatus(fallbackResult.message);
+        if (fallbackResult.ok) {
+          setNavApp(fallbackId);
+          return;
+        }
+      }
+      showNotice("No navigation app is available. Opening the map in KittaCarDeck Browser.");
+      openBrowser(buildGoogleMapsUrl(navDestination, gpsCoords));
     } catch {
       setNavStatus("Navigation launch failed.");
+      showNotice("Navigation launch failed.");
     } finally {
       setNavBusy(false);
     }
   };
-
+  const handleDock = (label: DockAction) => {
+    setNotice(null);
+    if (label === "Apps") { setScreen("Apps"); return; }
+    if (label === "Browser") { openBrowser(); return; }
+    if (label === "Navi") { void launchNavigation(navApp); return; }
+    if (label === "Music") { launchMusic(); return; }
+    if (label === "Phone") { launchPhone(); return; }
+    if (label === "YouTube") { launchYouTube(); return; }
+    if (label === "Radio") { launchRadio(); return; }
+    if (label === "Bluetooth") { launchBluetooth(); return; }
+  };
   const open = (target: Screen) => setScreen(target);
-  const launchMusic = () => {
-    const bridge = getKittaNative();
-    if (!bridge || typeof bridge.launchMusic !== "function") {
-      setMusicStatus("Music app launch is available only in the Android app.");
-      setScreen("Music");
-      return;
-    }
-    try {
-      const result = JSON.parse(bridge.launchMusic());
-      setMusicStatus(result.message || (result.ok ? "Music app opened." : "Could not open music app."));
-      if (!result.ok) setScreen("Music");
-    } catch {
-      setMusicStatus("Music app launch failed.");
-      setScreen("Music");
-    }
-  };
-  const launchPhone = () => {
-    const bridge = getKittaNative();
-    if (!bridge || typeof bridge.launchPhone !== "function") {
-      setPhoneStatus("Phone app launch is available only in the Android app.");
-      setScreen("Phone");
-      return;
-    }
-    try {
-      const result = JSON.parse(bridge.launchPhone());
-      setPhoneStatus(result.message || (result.ok ? "Phone app opened." : "Could not open phone app."));
-      if (!result.ok) setScreen("Phone");
-    } catch {
-      setPhoneStatus("Phone app launch failed.");
-      setScreen("Phone");
-    }
-  };
   useEffect(() => { if (screen === "Settings") loadObdDevices(); /* eslint-disable-next-line react-hooks/exhaustive-deps */ }, [screen]);
   useEffect(() => { localStorage.setItem("kittadeck-speed-unit", speedUnit); }, [speedUnit]);
   useEffect(() => { localStorage.setItem("kittadeck-theme", theme); }, [theme]);
@@ -445,16 +530,26 @@ export default function Home() {
   useEffect(() => { try { localStorage.setItem("kittadeck-fuel-log", JSON.stringify(fuelEntries)); } catch { /* ignore */ } }, [fuelEntries]);
   useEffect(() => { try { localStorage.setItem("kittadeck-maintenance", JSON.stringify(maintenanceItems)); } catch { /* ignore */ } }, [maintenanceItems]);
   useEffect(() => {
-    const bridge = getKittaNative();
-    if (bridge) {
-      if (typeof bridge.musicIsAvailable === "function") {
-        try { setMusicAvailable(bridge.musicIsAvailable()); } catch { setMusicAvailable(false); }
-      }
-      if (typeof bridge.phoneIsAvailable === "function") {
-        try { setPhoneAvailable(bridge.phoneIsAvailable()); } catch { setPhoneAvailable(false); }
-      }
-    }
+    refreshInstalledApps();
   }, []);
+  useEffect(() => {
+    if (screen === "Apps") refreshInstalledApps();
+  }, [screen]);
+  useEffect(() => {
+    if (screen !== "Apps") return;
+    const onVisible = () => { if (document.visibilityState === "visible") refreshInstalledApps(); };
+    document.addEventListener("visibilitychange", onVisible);
+    window.addEventListener("focus", onVisible);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisible);
+      window.removeEventListener("focus", onVisible);
+    };
+  }, [screen]);
+  useEffect(() => {
+    if (!notice) return;
+    const timer = window.setTimeout(() => setNotice(null), 10000);
+    return () => window.clearTimeout(timer);
+  }, [notice]);
   useEffect(() => {
     const bridge = getKittaNative();
     if (!bridge || typeof bridge.navGetAvailableApps !== "function") { setNavAvailability([]); return; }
@@ -478,6 +573,7 @@ export default function Home() {
   const obdLastResponse = obdStatus.lastResponseAt;
   const obdStale = obdLastResponse === null || !isTelemetryFresh(obdLastResponse, now);
   const hasBridge = getKittaNative() !== null;
+  const filteredApps = filterInstalledApps(installedApps, appsQuery);
   const googleInstalled = navAvailability.some(item => item.id === "googleMaps" && item.installed);
   const mapplsInstalled = navAvailability.some(item => item.id === "mappls" && item.installed);
   const selectedNavInstalled = navAvailability.find(item => item.id === navApp)?.installed ?? false;
@@ -546,19 +642,39 @@ export default function Home() {
       <p>{obdLive ? "Vehicle values use live OBD-II ECU data. Unsupported or missing values show N/A." : "Range and average mileage need a connected OBD-II adapter. Values not measured by the ECU show N/A."}</p>
     </section>
     <button className="weather-card" onClick={() => open("Apps")} aria-label="Weather details"><CloudSun/><span><small>Bengaluru</small><b>26°C</b><em>Mostly Sunny</em></span></button>
-    <button className="music-card" onClick={() => {setPlaying(v => !v); if (musicAvailable) launchMusic(); else open("Music");}} aria-label={playing ? "Pause music" : "Play music"}><span className="track-art"><Music2/></span><span className="track-copy"><b>Kesariya</b><small>Arijit Singh</small></span><span className="play-control">{playing ? <Pause/> : <Play/>}</span></button>
+    <button className="music-card" onClick={launchMusic} aria-label="Open music app"><span className="track-art"><Music2/></span><span className="track-copy"><b>Kesariya</b><small>Arijit Singh</small></span><span className="play-control"><Play/></span></button>
     <button className="maps-card" onClick={() => open("Navi")} aria-label="Start navigation"><MapPin/><span><b>Navigate</b><small>Tap to start</small></span><ChevronRight/></button>
     <nav className="dock-hotspots" aria-label="App dock">
-      {dockItems.map(({label, icon: Icon, color}) => <button key={label} className={`dock-hotspot ${color}`} onClick={() => {
-        if (label === "Music") launchMusic();
-        else if (label === "Phone") launchPhone();
-        else open(label);
-      }} title={label}><span className="dock-icon"><Icon/></span><span>{label}</span></button>)}
+      {dockItems.map(({label, icon: Icon, color}) => <button key={label} className={`dock-hotspot ${color}`} onClick={() => handleDock(label)} title={label}><span className="dock-icon"><Icon/></span><span>{label}</span></button>)}
     </nav>
     <div className="gps-toast"><LocateFixed/><span>{gpsMessage}</span></div>
-    {screen !== "Home" && <section className="screen-dialog" role="dialog" aria-modal="true" aria-label={`${screen} preview`}>
-      <button className="dialog-close" onClick={() => setScreen("Home")} aria-label="Close preview"><X/></button>
-      <div className="dialog-eyebrow">KITTA CAR DECK · PREVIEW</div><h2>{screen}</h2>
+    {screen === "Apps" && <section className="app-drawer" role="dialog" aria-modal="true" aria-label="Installed apps">
+      <header className="app-drawer-header">
+        <h2>Apps</h2>
+        <label className="app-drawer-search">
+          <Search/>
+          <input value={appsQuery} onChange={event => setAppsQuery(event.target.value)} placeholder="Search apps" aria-label="Search installed apps" />
+        </label>
+        <button className="app-drawer-button" onClick={() => { refreshInstalledApps(); }}><RefreshCw/> Refresh</button>
+        <button className="app-drawer-button" onClick={() => { setScreen("Home"); setAppsQuery(""); }} aria-label="Close apps drawer"><X/> Close</button>
+      </header>
+      <div className="app-grid">
+        {filteredApps.map(app => <button key={app.packageName} className="app-tile" onClick={() => launchAppPackage(app)} title={app.label}>
+          {app.icon ? <img src={app.icon} alt="" /> : <span className="app-icon-fallback">{app.label.slice(0, 1).toUpperCase()}</span>}
+          <span>{app.label}</span>
+        </button>)}
+        {!appsLoading && filteredApps.length === 0 && <div className="app-empty">{appsMessage || (installedApps.length > 0 ? "No apps match your search." : "No launchable apps were found.")}</div>}
+        {appsLoading && <div className="app-empty">Loading installed apps…</div>}
+      </div>
+    </section>}
+    {notice && <div className="action-notice" role="status">
+      <span>{notice.message}</span>
+      {notice.actionLabel && notice.action && <button onClick={() => { const run = notice.action; setNotice(null); run?.(); }}>{notice.actionLabel}</button>}
+      <button onClick={() => setNotice(null)} aria-label="Dismiss message"><X/></button>
+    </div>}
+    {screen !== "Home" && screen !== "Apps" && <section className="screen-dialog" role="dialog" aria-modal="true" aria-label={screen}>
+      <button className="dialog-close" onClick={() => setScreen("Home")} aria-label="Close"><X/></button>
+      <div className="dialog-eyebrow">KITTA CAR DECK</div><h2>{screen}</h2>
              {screen === "Navi" ? <div className="navi-content">
           <h3>Navigation</h3>
           <div className="settings-status"><span>GPS location</span><b>{gpsCoords ? "AVAILABLE" : "UNAVAILABLE"}</b><small>{gpsCoords ? `${gpsCoords.latitude.toFixed(6)}, ${gpsCoords.longitude.toFixed(6)}` : "Current location is not available. Navigation opens without an origin."}</small></div>
@@ -570,11 +686,6 @@ export default function Home() {
           {!mapplsInstalled && <div className="settings-status"><span>Mappls</span><b>NOT INSTALLED</b><small>Install Mappls to use this shortcut.</small></div>}
           {!hasBridge && <div className="settings-status"><span>Navigation</span><b>UNAVAILABLE</b><small>Navigation launch is available only in the Android app.</small></div>}
         </div>
-       : screen === "Music" ? <><p>Now playing: Kesariya — Arijit Singh</p><button className="dialog-action" onClick={() => setPlaying(v => !v)}>{playing ? <Pause/> : <Play/>}{playing ? "Pause" : "Play"}</button><div className="settings-status"><span>Music app</span><b>{musicAvailable ? "AVAILABLE" : "NOT AVAILABLE"}</b><small>{musicStatus || (musicAvailable ? "Tap to launch the external music app." : "No music app detected.")}</small></div><div className="settings-options"><button className="settings-reset" disabled={!musicAvailable} onClick={launchMusic}>Launch music app</button></div></>
-       : screen === "Radio" ? <p>FM radio shortcut preview. Tuner integration depends on TS7 radio hardware.</p>
-       : screen === "Bluetooth" ? <p>Bluetooth / phone shortcut preview. Device pairing and call handling are not connected in this browser preview.</p>
-       : screen === "Phone" ? <><p>Phone shortcut. Open the dialer on the head unit.</p><div className="settings-status"><span>Phone app</span><b>{phoneAvailable ? "AVAILABLE" : "NOT AVAILABLE"}</b><small>{phoneStatus || (phoneAvailable ? "Tap to launch the external phone app." : "No phone app detected.")}</small></div><div className="settings-options"><button className="settings-reset" disabled={!phoneAvailable} onClick={launchPhone}>Launch phone app</button></div></>
-       : screen === "YouTube" ? <p>YouTube shortcut preview. Open the YouTube app on the head unit for playback.</p>
        : screen === "Settings" ? <div className="settings-content">
           <section className="settings-group"><h3>Vehicle gallery</h3>
             <div className="vehicle-gallery" role="group" aria-label="Select vehicle">
@@ -669,7 +780,7 @@ export default function Home() {
             <div className="settings-row telemetry-setting"><span><small>Warning: clearing codes erases stored diagnostic information and freeze-frame data. Clear only after the fault is repaired.</small></span></div>
           </section>
         </div>
-       : <p>App launcher preview. Choose an app on your TS7 device.</p>}
+       : null}
       {screen !== "Settings" && <button className="dialog-action" onClick={() => setScreen("Home")}>Return to Home</button>}
     </section>}
   </main>;
