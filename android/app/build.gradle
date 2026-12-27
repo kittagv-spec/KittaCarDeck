@@ -1,16 +1,32 @@
 plugins { id 'com.android.application' }
 
+// GeckoView is bundled inside the app; no Android System WebView is used by the browser.
+// Release and the default debug build target armeabi-v7a (TS7). For emulator testing on an
+// x86_64 AVD, run Gradle with -PbrowserAbi=x86_64.
+def geckoviewVersion = '162.0.20261218144139'
+def browserAbi = (project.findProperty('browserAbi') ?: 'armeabi-v7a').toString()
+
 android {
     namespace 'com.kitta.cardeck'
-    compileSdk 36
+    compileSdk {
+        version = release(37) {
+            minorApiLevel = 2
+        }
+    }
 
     defaultConfig {
         applicationId 'com.kitta.cardeck'
-        minSdk 23
+        // GeckoView 162 requires Android 8.0 (API 26).
+        minSdk 26
         targetSdk 36
-        versionCode 1
-        versionName '1.0.0'
-        ndk { abiFilters 'armeabi-v7a' }
+        versionCode 2
+        versionName '1.1.0'
+        ndk { abiFilters browserAbi }
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
     }
 
     signingConfigs {
@@ -40,5 +56,6 @@ android {
 }
 
 dependencies {
-    implementation 'androidx.core:core:1.15.0'
+    implementation 'androidx.core:core:1.19.1'
+    implementation "org.mozilla.geckoview:geckoview-${browserAbi}:${geckoviewVersion}"
 }

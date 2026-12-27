@@ -1,45 +1,31 @@
 package com.kitta.cardeck;
 
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.AlertDialog;
+import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
-import android.graphics.Bitmap;
-import android.graphics.Color;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
-import android.net.http.SslError;
 import android.os.Build;
 import android.os.Bundle;
-import android.os.Message;
-import android.text.Editable;
+import android.os.SystemClock;
 import android.text.InputType;
 import android.text.TextUtils;
+import android.util.Log;
 import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowManager;
 import android.view.inputmethod.EditorInfo;
 import android.view.inputmethod.InputMethodManager;
-import android.webkit.CookieManager;
-import android.webkit.GeolocationPermissions;
-import android.webkit.PermissionRequest;
-import android.webkit.RenderProcessGoneDetail;
-import android.webkit.SslErrorHandler;
-import android.webkit.WebChromeClient;
-import android.webkit.WebResourceError;
-import android.webkit.WebResourceRequest;
-import android.webkit.WebSettings;
-import android.webkit.WebStorage;
-import android.webkit.WebView;
-import android.webkit.WebViewClient;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
+import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -51,6 +37,32 @@ import androidx.core.view.WindowInsetsControllerCompat;
 
 import org.json.JSONArray;
 import org.json.JSONObject;
+import org.mozilla.geckoview.AllowOrDeny;
+import org.mozilla.geckoview.GeckoResult;
+import org.mozilla.geckoview.GeckoRuntime;
+import org.mozilla.geckoview.GeckoRuntimeSettings;
+import org.mozilla.geckoview.GeckoSession;
+import org.mozilla.geckoview.GeckoSession.PermissionDelegate;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.AlertPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.AuthPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.BeforeUnloadPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.ButtonPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.ChoicePrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.ColorPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.DateTimePrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.FilePrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.FolderUploadPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.PopupPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.PromptResponse;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.RepostConfirmPrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.SharePrompt;
+import org.mozilla.geckoview.GeckoSession.PromptDelegate.TextPrompt;
+import org.mozilla.geckoview.GeckoSessionSettings;
+import org.mozilla.geckoview.GeckoView;
+import org.mozilla.geckoview.StorageController;
+import org.mozilla.geckoview.WebRequestError;
+import org.mozilla.geckoview.WebResponse;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -59,14 +71,16 @@ import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 /**
- * Dedicated embedded browser. Uses Android System WebView only.
- * Each tab owns one WebView. Cookies and website storage stay on the device.
- * No JavaScript bridge is exposed to web pages, file access is off, and SSL
+ * Dedicated embedded browser backed by Mozilla GeckoView (bundled Firefox engine).
+ * Each tab owns one GeckoSession. Android System WebView is not used for web pages.
+ * Cookies and website storage stay in the Gecko profile on the device. No JavaScript
+ * bridge is exposed to web pages, local file schemes are blocked, and certificate
  * errors are never bypassed.
  */
 public class BrowserActivity extends Activity {
     public static final String EXTRA_URL = "com.kitta.cardeck.BROWSER_URL";
 
+    private static final String TAG = "KittaBrowser";
     private static final String PREFS = "kitta_browser";
     private static final String KEY_HOMEPAGE = "homepage";
     private static final String KEY_ENGINE = "engine";
@@ -86,11 +100,18 @@ public class BrowserActivity extends Activity {
     private static final Pattern SCHEME_PATTERN = Pattern.compile("^([a-zA-Z][a-zA-Z0-9+.-]*):");
     private static final String[] EXTERNAL_SCHEMES = {"tel:", "mailto:", "sms:", "geo:", "market:", "mappls:"};
 
+    private static GeckoRuntime sRuntime;
+    private static long sRuntimeInitMs = -1;
+
     private class Tab {
-        WebView webView;
+        GeckoSession session;
         String url = "";
         String title = "";
         boolean loading = false;
+        boolean canGoBack = false;
+        boolean canGoForward = false;
+        boolean errorShown = false;
+        String errorMessage = "";
         LinearLayout chip;
         TextView chipTitle;
     }
@@ -99,26 +120,81 @@ public class BrowserActivity extends Activity {
     private EditText addressBar;
     private ProgressBar progressBar;
     private FrameLayout webContainer;
+    private GeckoView geckoView;
     private LinearLayout tabStrip;
     private View errorView;
     private TextView errorText;
+    private TextView backButton;
+    private TextView forwardButton;
     private TextView reloadButton;
     private final List<Tab> tabs = new ArrayList<>();
     private Tab active;
     private boolean activeLoading = false;
+    private long activityStartMs = 0;
+    private boolean firstPaintLogged = false;
+    private boolean firstPageLogged = false;
 
     private SharedPreferences prefs;
     private String homepage = DEFAULT_HOMEPAGE;
     private String searchEngine = "google";
 
+    /**
+     * Creates the GeckoView runtime once per process. Fission is disabled to
+     * reduce the content process count, which helps memory on the 2 GB TS7 head
+     * unit. Web content still runs in sandboxed processes outside the app process.
+     */
+    private static synchronized GeckoRuntime ensureRuntime(Context context) {
+        if (sRuntime == null) {
+            long start = SystemClock.elapsedRealtime();
+            GeckoRuntimeSettings settings = new GeckoRuntimeSettings.Builder()
+                .javaScriptEnabled(true)
+                .webFontsEnabled(true)
+                .remoteDebuggingEnabled(false)
+                .consoleOutput(false)
+                .aboutConfigEnabled(false)
+                .fissionEnabled(false)
+                .extensionsProcessEnabled(false)
+                .loginAutofillEnabled(false)
+                .creditCardSecurityCodeEnabled(false)
+                .webManifest(false)
+                .translationsOfferPopup(false)
+                .lowMemoryDetection(true)
+                .automaticFontSizeAdjustment(false)
+                .build();
+            sRuntime = GeckoRuntime.create(context.getApplicationContext(), settings);
+            sRuntime.warmUp();
+            sRuntimeInitMs = SystemClock.elapsedRealtime() - start;
+            Log.i(TAG, "GeckoView runtime initialized in " + sRuntimeInitMs + " ms");
+        }
+        return sRuntime;
+    }
+
+    /** Engine metadata exposed to the dashboard Settings screen and browser settings. */
+    public static String engineInfoJson() {
+        try {
+            JSONObject info = new JSONObject();
+            info.put("ok", true);
+            info.put("engine", "Mozilla GeckoView");
+            info.put("version", org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION);
+            info.put("build", org.mozilla.geckoview.BuildConfig.MOZ_APP_BUILDID);
+            info.put("independent", true);
+            info.put("systemWebViewUsed", false);
+            return info.toString();
+        } catch (Exception e) {
+            return "{\"ok\":false}";
+        }
+    }
+
     @Override protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        activityStartMs = SystemClock.elapsedRealtime();
         applyFullscreen();
         prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         homepage = sanitizeHomepage(prefs.getString(KEY_HOMEPAGE, DEFAULT_HOMEPAGE));
         String savedEngine = prefs.getString(KEY_ENGINE, "google");
         searchEngine = isSearchEngine(savedEngine) ? savedEngine : "google";
         buildUi();
+        ensureRuntime(this);
         restoreState(getIntent().getStringExtra(EXTRA_URL));
     }
 
@@ -181,8 +257,10 @@ public class BrowserActivity extends Activity {
         toolbar.setBackgroundColor(COLOR_PANEL);
         toolbar.setPadding(dp(6), dp(5), dp(6), dp(5));
 
-        toolbar.addView(makeToolbarButton("Back", "Back", v -> onBackPressed()));
-        toolbar.addView(makeToolbarButton("Forward", "Forward", v -> goForward()));
+        backButton = makeToolbarButton("Back", "Back", v -> onBackPressed());
+        toolbar.addView(backButton);
+        forwardButton = makeToolbarButton("Forward", "Forward", v -> goForward());
+        toolbar.addView(forwardButton);
         reloadButton = makeToolbarButton("Reload", "Reload or stop", v -> toggleReload());
         toolbar.addView(reloadButton);
         toolbar.addView(makeToolbarButton("Home", "Home page", v -> loadHome()));
@@ -233,6 +311,11 @@ public class BrowserActivity extends Activity {
         LinearLayout.LayoutParams containerParams = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
         webContainer.setLayoutParams(containerParams);
 
+        geckoView = new GeckoView(this);
+        geckoView.setBackgroundColor(COLOR_BG);
+        geckoView.setLayoutParams(new FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
+
         errorView = buildErrorView();
         errorView.setVisibility(View.GONE);
 
@@ -247,6 +330,7 @@ public class BrowserActivity extends Activity {
         });
         setContentView(root);
         ViewCompat.requestApplyInsets(root);
+        webContainer.addView(geckoView);
         webContainer.addView(errorView);
     }
 
@@ -271,169 +355,369 @@ public class BrowserActivity extends Activity {
         return layout;
     }
 
-    @SuppressLint("SetJavaScriptEnabled")
-    private void configureWebView(WebView webView) {
-        webView.setBackgroundColor(COLOR_BG);
-        WebSettings settings = webView.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setSupportMultipleWindows(true);
-        settings.setUseWideViewPort(true);
-        settings.setLoadWithOverviewMode(true);
-        settings.setSupportZoom(true);
-        settings.setBuiltInZoomControls(false);
-        settings.setDisplayZoomControls(false);
-        settings.setGeolocationEnabled(false);
-        if (Build.VERSION.SDK_INT >= 26) {
-            settings.setSafeBrowsingEnabled(true);
-        }
-        CookieManager cookieManager = CookieManager.getInstance();
-        cookieManager.setAcceptCookie(true);
-        cookieManager.setAcceptThirdPartyCookies(webView, false);
-        webView.setDownloadListener((url, userAgent, contentDisposition, mimetype, contentLength) ->
-            toast("Downloads are not supported in KittaCarDeck Browser."));
-    }
+    private void attachDelegates(final Tab tab) {
+        GeckoSession session = tab.session;
 
-    private Tab createTab(String urlToLoad, boolean select) {
-        if (tabs.size() >= MAX_TABS) {
-            toast("Maximum " + MAX_TABS + " tabs.");
-            return null;
-        }
-        final Tab tab = new Tab();
-        WebView webView = new WebView(this);
-        configureWebView(webView);
-        tab.webView = webView;
+        session.setNavigationDelegate(new GeckoSession.NavigationDelegate() {
+            @Override public void onLocationChange(GeckoSession s, String url, List<PermissionDelegate.ContentPermission> perms, Boolean hasUserGesture) {
+                if (!tab.errorShown && isHttpUrl(url)) {
+                    tab.url = url;
+                    if (TextUtils.isEmpty(tab.title)) tab.title = shortenUrl(url);
+                    updateTabChip(tab);
+                    if (tab == active && !addressBar.hasFocus()) addressBar.setText(tab.url);
+                }
+            }
 
-        webView.setWebChromeClient(new WebChromeClient() {
-            @Override public void onProgressChanged(WebView view, int newProgress) {
-                if (newProgress < 100) {
-                    tab.loading = true;
-                    if (tab == active) {
-                        activeLoading = true;
-                        progressBar.setVisibility(View.VISIBLE);
-                        progressBar.setProgress(newProgress);
-                        updateReloadButton();
-                    }
-                } else {
+            @Override public void onCanGoBack(GeckoSession s, boolean canGoBack) {
+                tab.canGoBack = canGoBack;
+                if (tab == active) updateNavButtons();
+            }
+
+            @Override public void onCanGoForward(GeckoSession s, boolean canGoForward) {
+                tab.canGoForward = canGoForward;
+                if (tab == active) updateNavButtons();
+            }
+
+            @Override public GeckoResult<AllowOrDeny> onLoadRequest(GeckoSession s, LoadRequest request) {
+                return handleLoadRequest(request);
+            }
+
+            @Override public GeckoResult<AllowOrDeny> onSubframeLoadRequest(GeckoSession s, LoadRequest request) {
+                if (request == null || request.uri == null) return null;
+                String lower = request.uri.trim().toLowerCase(Locale.US);
+                // Ordinary embedded frames stay allowed. Local file and content
+                // schemes are blocked in frames as well as top-level loads.
+                if (lower.startsWith("file:") || lower.startsWith("content:") || lower.startsWith("javascript:")) {
+                    return GeckoResult.fromValue(AllowOrDeny.DENY);
+                }
+                return null;
+            }
+
+            @Override public GeckoResult<GeckoSession> onNewSession(GeckoSession s, String uri) {
+                if (!isHttpUrl(uri) && !isAboutBlank(uri)) {
+                    if (isAllowedExternalScheme(uri)) openExternal(uri);
+                    return GeckoResult.fromValue(null);
+                }
+                Tab newTab = createTab(uri, true, false);
+                return GeckoResult.fromValue(newTab == null ? null : newTab.session);
+            }
+
+            @Override public GeckoResult<String> onLoadError(GeckoSession s, String uri, WebRequestError error) {
+                String message = describeLoadError(error);
+                Log.w(TAG, "Load error: " + message + " uri=" + uri + " code=" + (error == null ? -1 : error.code)
+                    + " category=" + (error == null ? -1 : error.category));
+                tab.loading = false;
+                tab.errorShown = true;
+                tab.errorMessage = message;
+                if (tab == active) {
+                    activeLoading = false;
+                    progressBar.setVisibility(View.GONE);
+                    updateReloadButton();
+                    updateNavButtons();
+                    showError(message);
+                }
+                return null;
+            }
+        });
+
+        session.setProgressDelegate(new GeckoSession.ProgressDelegate() {
+            @Override public void onPageStart(GeckoSession s, String url) {
+                if (tab.errorShown) {
+                    // GeckoView starts its internal error page after onLoadError.
+                    // Keep the error screen visible and the loading state off.
                     tab.loading = false;
                     if (tab == active) {
                         activeLoading = false;
                         progressBar.setVisibility(View.GONE);
                         updateReloadButton();
+                        if (tab.errorMessage != null) showError(tab.errorMessage);
                     }
+                    return;
                 }
-            }
-
-            @Override public void onReceivedTitle(WebView view, String title) {
-                tab.title = title == null ? "" : title.trim();
-                updateTabChip(tab);
-            }
-
-            @Override public void onPermissionRequest(PermissionRequest request) {
-                // Camera, microphone, and other page permissions are denied by policy.
-                request.deny();
-                toast("Permission requests are blocked in KittaCarDeck Browser.");
-            }
-
-            @Override public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) {
-                callback.invoke(origin, false, false);
-            }
-
-            @Override public boolean onCreateWindow(WebView view, boolean isDialog, boolean isUserGesture, Message resultMsg) {
-                Tab newTab = createTab(null, false);
-                if (newTab == null || resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return false;
-                WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
-                transport.setWebView(newTab.webView);
-                resultMsg.sendToTarget();
-                selectTab(newTab);
-                return true;
-            }
-        });
-
-        webView.setWebViewClient(new WebViewClient() {
-            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
-                if (request == null || request.getUrl() == null) return true;
-                return handleUrl(request.getUrl().toString());
-            }
-
-            @Override public boolean shouldOverrideUrlLoading(WebView view, String url) {
-                return handleUrl(url);
-            }
-
-            @Override public void onPageStarted(WebView view, String url, Bitmap favicon) {
                 if (isHttpUrl(url)) {
                     tab.url = url;
-                    if (TextUtils.isEmpty(tab.title)) tab.title = shortenUrl(url);
-                    updateTabChip(tab);
+                    tab.title = shortenUrl(url);
                 }
+                tab.loading = true;
+                updateTabChip(tab);
                 if (tab == active) {
                     hideError();
-                    addressBar.setText(tab.url);
-                    tab.loading = true;
                     activeLoading = true;
                     progressBar.setVisibility(View.VISIBLE);
+                    progressBar.setProgress(0);
+                    if (!addressBar.hasFocus()) addressBar.setText(tab.url);
                     updateReloadButton();
+                    updateNavButtons();
                 }
             }
 
-            @Override public void onPageFinished(WebView view, String url) {
-                if (isHttpUrl(url)) tab.url = url;
+            @Override public void onProgressChange(GeckoSession s, int progress) {
+                if (tab == active) {
+                    if (tab.errorShown) { progressBar.setVisibility(View.GONE); return; }
+                    progressBar.setVisibility(progress >= 100 ? View.GONE : View.VISIBLE);
+                    progressBar.setProgress(progress);
+                }
+            }
+
+            @Override public void onPageStop(GeckoSession s, boolean success) {
                 tab.loading = false;
+                if (tab.errorShown) {
+                    if (tab == active) {
+                        activeLoading = false;
+                        progressBar.setVisibility(View.GONE);
+                        updateReloadButton();
+                        updateNavButtons();
+                        if (tab.errorMessage != null) showError(tab.errorMessage);
+                    }
+                    return;
+                }
                 if (TextUtils.isEmpty(tab.title)) tab.title = shortenUrl(tab.url);
                 updateTabChip(tab);
                 if (tab == active) {
                     activeLoading = false;
                     progressBar.setVisibility(View.GONE);
                     updateReloadButton();
-                    addressBar.setText(tab.url);
-                    hideError();
+                    updateNavButtons();
+                    if (!addressBar.hasFocus()) addressBar.setText(tab.url);
+                }
+                if (!firstPageLogged) {
+                    firstPageLogged = true;
+                    Log.i(TAG, "First page load finished in " + (SystemClock.elapsedRealtime() - activityStartMs)
+                        + " ms (success=" + success + ")");
                 }
                 saveState();
             }
+        });
 
-            @Override public void onReceivedError(WebView view, WebResourceRequest request, WebResourceError error) {
-                if (request != null && request.isForMainFrame()) {
-                    String description = error != null && error.getDescription() != null
-                        ? error.getDescription().toString() : "Page load failed.";
-                    if (tab == active) showError("Could not load the page.\n" + description);
+        session.setContentDelegate(new GeckoSession.ContentDelegate() {
+            @Override public void onTitleChange(GeckoSession s, String title) {
+                tab.title = title == null ? "" : title.trim();
+                updateTabChip(tab);
+            }
+
+            @Override public void onFirstContentfulPaint(GeckoSession s) {
+                if (!firstPaintLogged) {
+                    firstPaintLogged = true;
+                    Log.i(TAG, "First contentful paint in " + (SystemClock.elapsedRealtime() - activityStartMs) + " ms");
                 }
             }
 
-            @Override public void onReceivedSslError(WebView view, SslErrorHandler handler, SslError error) {
-                // Never bypass certificate errors. Cancel and show an error with retry.
-                handler.cancel();
-                if (tab == active) {
-                    tab.loading = false;
-                    activeLoading = false;
-                    progressBar.setVisibility(View.GONE);
-                    updateReloadButton();
-                    showError("Secure connection failed. The site certificate is not trusted.");
+            @Override public void onExternalResponse(GeckoSession s, WebResponse response) {
+                // Downloads are rejected. The response body is never stored; close it
+                // so the content stream is released without writing any file.
+                if (response != null && response.body != null) {
+                    try { response.body.close(); } catch (Exception ignored) { }
                 }
+                toast("Downloads are not supported in KittaCarDeck Browser.");
             }
 
-            @Override public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
-                if (tab == active) toast("A tab was closed to free memory.");
-                closeTab(tab);
-                return true;
+            @Override public void onCrash(GeckoSession s) {
+                recoverRenderer(tab, "crashed");
+            }
+
+            @Override public void onKill(GeckoSession s) {
+                recoverRenderer(tab, "was stopped by the system");
             }
         });
 
-        webView.setLayoutParams(new FrameLayout.LayoutParams(
-            FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT));
-        webView.setVisibility(View.GONE);
-        webContainer.addView(webView);
+        session.setPermissionDelegate(new PermissionDelegate() {
+            @Override public void onAndroidPermissionsRequest(GeckoSession s, String[] permissions, Callback callback) {
+                callback.reject();
+            }
+
+            @Override public GeckoResult<Integer> onContentPermissionRequest(GeckoSession s, ContentPermission perm) {
+                // Geolocation, notifications, persistent storage, autoplay and all
+                // other website permissions are denied by policy.
+                return GeckoResult.fromValue(ContentPermission.VALUE_DENY);
+            }
+
+            @Override public void onMediaPermissionRequest(GeckoSession s, String uri, MediaSource[] video, MediaSource[] audio, MediaCallback callback) {
+                callback.reject();
+            }
+        });
+
+        session.setPromptDelegate(promptDelegate);
+    }
+
+    private final PromptDelegate promptDelegate = new PromptDelegate() {
+        @Override public GeckoResult<PromptResponse> onAlertPrompt(GeckoSession session, AlertPrompt prompt) {
+            if (isFinishing()) return GeckoResult.fromValue(prompt.dismiss());
+            GeckoResult<PromptResponse> res = new GeckoResult<>();
+            AlertDialog.Builder builder = new AlertDialog.Builder(BrowserActivity.this);
+            if (!TextUtils.isEmpty(prompt.title)) builder.setTitle(prompt.title);
+            builder.setMessage(prompt.message == null ? "" : prompt.message);
+            builder.setPositiveButton(android.R.string.ok, (dialog, which) -> res.complete(prompt.dismiss()));
+            builder.setOnCancelListener(dialog -> res.complete(prompt.dismiss()));
+            builder.show();
+            return res;
+        }
+
+        @Override public GeckoResult<PromptResponse> onButtonPrompt(GeckoSession session, ButtonPrompt prompt) {
+            if (isFinishing()) return GeckoResult.fromValue(prompt.dismiss());
+            GeckoResult<PromptResponse> res = new GeckoResult<>();
+            AlertDialog.Builder builder = new AlertDialog.Builder(BrowserActivity.this);
+            if (!TextUtils.isEmpty(prompt.title)) builder.setTitle(prompt.title);
+            builder.setMessage(prompt.message == null ? "" : prompt.message);
+            builder.setPositiveButton(android.R.string.ok, (dialog, which) ->
+                res.complete(prompt.confirm(ButtonPrompt.Type.POSITIVE)));
+            builder.setNegativeButton(android.R.string.cancel, (dialog, which) ->
+                res.complete(prompt.confirm(ButtonPrompt.Type.NEGATIVE)));
+            builder.setOnCancelListener(dialog -> res.complete(prompt.dismiss()));
+            builder.show();
+            return res;
+        }
+
+        @Override public GeckoResult<PromptResponse> onTextPrompt(GeckoSession session, TextPrompt prompt) {
+            if (isFinishing()) return GeckoResult.fromValue(prompt.dismiss());
+            GeckoResult<PromptResponse> res = new GeckoResult<>();
+            EditText input = new EditText(BrowserActivity.this);
+            input.setSingleLine(true);
+            input.setText(prompt.defaultValue == null ? "" : prompt.defaultValue);
+            AlertDialog.Builder builder = new AlertDialog.Builder(BrowserActivity.this);
+            if (!TextUtils.isEmpty(prompt.title)) builder.setTitle(prompt.title);
+            if (!TextUtils.isEmpty(prompt.message)) builder.setMessage(prompt.message);
+            builder.setView(input);
+            builder.setPositiveButton(android.R.string.ok, (dialog, which) ->
+                res.complete(prompt.confirm(input.getText().toString())));
+            builder.setNegativeButton(android.R.string.cancel, (dialog, which) ->
+                res.complete(prompt.dismiss()));
+            builder.setOnCancelListener(dialog -> res.complete(prompt.dismiss()));
+            builder.show();
+            return res;
+        }
+
+        @Override public GeckoResult<PromptResponse> onChoicePrompt(GeckoSession session, ChoicePrompt prompt) {
+            if (isFinishing()) return GeckoResult.fromValue(prompt.dismiss());
+            GeckoResult<PromptResponse> res = new GeckoResult<>();
+            ChoicePrompt.Choice[] choices = prompt.choices == null ? new ChoicePrompt.Choice[0] : prompt.choices;
+            List<ChoicePrompt.Choice> usable = new ArrayList<>();
+            List<String> labelList = new ArrayList<>();
+            for (ChoicePrompt.Choice choice : choices) {
+                if (choice == null || choice.separator || choice.disabled) continue;
+                usable.add(choice);
+                labelList.add(choice.label == null ? "" : choice.label);
+            }
+            if (usable.isEmpty()) return GeckoResult.fromValue(prompt.dismiss());
+            CharSequence[] labels = labelList.toArray(new CharSequence[0]);
+            AlertDialog.Builder builder = new AlertDialog.Builder(BrowserActivity.this);
+            if (!TextUtils.isEmpty(prompt.title)) builder.setTitle(prompt.title);
+            if (prompt.type == ChoicePrompt.Type.MULTIPLE) {
+                final boolean[] checked = new boolean[usable.size()];
+                for (int i = 0; i < usable.size(); i++) checked[i] = usable.get(i).selected;
+                builder.setMultiChoiceItems(labels, checked, (dialog, which, isChecked) -> checked[which] = isChecked);
+                builder.setPositiveButton(android.R.string.ok, (dialog, which) -> {
+                    List<ChoicePrompt.Choice> selected = new ArrayList<>();
+                    for (int i = 0; i < usable.size(); i++) {
+                        if (checked[i]) selected.add(usable.get(i));
+                    }
+                    res.complete(prompt.confirm(selected.toArray(new ChoicePrompt.Choice[0])));
+                });
+                builder.setNegativeButton(android.R.string.cancel, (dialog, which) ->
+                    res.complete(prompt.dismiss()));
+            } else {
+                builder.setItems(labels, (dialog, which) -> res.complete(prompt.confirm(usable.get(which))));
+            }
+            builder.setOnCancelListener(dialog -> res.complete(prompt.dismiss()));
+            builder.show();
+            return res;
+        }
+
+        @Override public GeckoResult<PromptResponse> onBeforeUnloadPrompt(GeckoSession session, BeforeUnloadPrompt prompt) {
+            if (isFinishing()) return GeckoResult.fromValue(prompt.dismiss());
+            GeckoResult<PromptResponse> res = new GeckoResult<>();
+            AlertDialog.Builder builder = new AlertDialog.Builder(BrowserActivity.this)
+                .setTitle("Leave page?")
+                .setMessage("Changes you made may not be saved.");
+            builder.setPositiveButton("Leave", (dialog, which) ->
+                res.complete(prompt.confirm(AllowOrDeny.ALLOW)));
+            builder.setNegativeButton("Stay", (dialog, which) ->
+                res.complete(prompt.confirm(AllowOrDeny.DENY)));
+            builder.setOnCancelListener(dialog -> res.complete(prompt.dismiss()));
+            builder.show();
+            return res;
+        }
+
+        @Override public GeckoResult<PromptResponse> onRepostConfirmPrompt(GeckoSession session, RepostConfirmPrompt prompt) {
+            if (isFinishing()) return GeckoResult.fromValue(prompt.dismiss());
+            GeckoResult<PromptResponse> res = new GeckoResult<>();
+            AlertDialog.Builder builder = new AlertDialog.Builder(BrowserActivity.this)
+                .setTitle("Resubmit form?")
+                .setMessage("This page was loaded with data you entered. Send it again?");
+            builder.setPositiveButton("Resubmit", (dialog, which) ->
+                res.complete(prompt.confirm(AllowOrDeny.ALLOW)));
+            builder.setNegativeButton(android.R.string.cancel, (dialog, which) ->
+                res.complete(prompt.confirm(AllowOrDeny.DENY)));
+            builder.setOnCancelListener(dialog -> res.complete(prompt.dismiss()));
+            builder.show();
+            return res;
+        }
+
+        @Override public GeckoResult<PromptResponse> onAuthPrompt(GeckoSession session, AuthPrompt prompt) {
+            toast("HTTP authentication is not supported in KittaCarDeck Browser.");
+            return GeckoResult.fromValue(prompt.dismiss());
+        }
+
+        @Override public GeckoResult<PromptResponse> onFilePrompt(GeckoSession session, FilePrompt prompt) {
+            toast("File uploads are not supported in KittaCarDeck Browser.");
+            return GeckoResult.fromValue(prompt.dismiss());
+        }
+
+        @Override public GeckoResult<PromptResponse> onFolderUploadPrompt(GeckoSession session, FolderUploadPrompt prompt) {
+            toast("Folder uploads are not supported in KittaCarDeck Browser.");
+            return GeckoResult.fromValue(prompt.dismiss());
+        }
+
+        @Override public GeckoResult<PromptResponse> onPopupPrompt(GeckoSession session, PopupPrompt prompt) {
+            return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY));
+        }
+
+        @Override public GeckoResult<PromptResponse> onSharePrompt(GeckoSession session, SharePrompt prompt) {
+            return GeckoResult.fromValue(prompt.dismiss());
+        }
+
+        @Override public GeckoResult<PromptResponse> onColorPrompt(GeckoSession session, ColorPrompt prompt) {
+            return GeckoResult.fromValue(prompt.dismiss());
+        }
+
+        @Override public GeckoResult<PromptResponse> onDateTimePrompt(GeckoSession session, DateTimePrompt prompt) {
+            return GeckoResult.fromValue(prompt.dismiss());
+        }
+    };
+
+    private Tab createTab(String urlToLoad, boolean select) {
+        return createTab(urlToLoad, select, true);
+    }
+
+    private Tab createTab(String urlToLoad, boolean select, boolean loadUrl) {
+        if (tabs.size() >= MAX_TABS) {
+            toast("Maximum " + MAX_TABS + " tabs.");
+            return null;
+        }
+        final Tab tab = new Tab();
+        if (isHttpUrl(urlToLoad)) tab.url = urlToLoad;
+        GeckoSession session = new GeckoSession();
+        GeckoSessionSettings sessionSettings = session.getSettings();
+        sessionSettings.setUserAgentMode(GeckoSessionSettings.USER_AGENT_MODE_MOBILE);
+        sessionSettings.setViewportMode(GeckoSessionSettings.VIEWPORT_MODE_MOBILE);
+        sessionSettings.setDisplayMode(GeckoSessionSettings.DISPLAY_MODE_BROWSER);
+        sessionSettings.setSuspendMediaWhenInactive(true);
+        tab.session = session;
+        attachDelegates(tab);
+
         tab.chip = buildTabChip(tab);
         tabStrip.addView(tab.chip);
         tabs.add(tab);
-        if (select || active == null) selectTab(tab);
-        if (!TextUtils.isEmpty(urlToLoad)) webView.loadUrl(urlToLoad);
+        session.open(sRuntime);
+
+        boolean makeActive = select || active == null;
+        if (makeActive) {
+            selectTab(tab);
+        } else {
+            session.setActive(false);
+        }
+        if (loadUrl && !TextUtils.isEmpty(urlToLoad)) {
+            session.loadUri(urlToLoad);
+        }
         return tab;
     }
 
@@ -498,21 +782,29 @@ public class BrowserActivity extends Activity {
 
     private void selectTab(Tab tab) {
         if (tab == null || !tabs.contains(tab)) return;
+        if (active != null && active != tab && active.session != null) {
+            active.session.setActive(false);
+        }
         active = tab;
         activeLoading = tab.loading;
-        for (Tab t : tabs) {
-            t.webView.setVisibility(t == tab ? View.VISIBLE : View.GONE);
-            updateTabChip(t);
+        if (geckoView.getSession() != tab.session) {
+            geckoView.setSession(tab.session);
         }
-        hideError();
-        addressBar.setText(tab.url);
+        tab.session.setActive(true);
+        for (Tab t : tabs) updateTabChip(t);
+        if (tab.errorShown && tab.errorMessage != null) showError(tab.errorMessage);
+        else hideError();
+        if (!addressBar.hasFocus()) addressBar.setText(tab.url);
         hideKeyboard();
-        if (tab.loading) {
-            progressBar.setVisibility(View.VISIBLE);
-        } else {
-            progressBar.setVisibility(View.GONE);
-        }
+        progressBar.setVisibility(tab.loading ? View.VISIBLE : View.GONE);
         updateReloadButton();
+        updateNavButtons();
+    }
+
+    private void closeSession(Tab tab) {
+        if (tab == null || tab.session == null) return;
+        try { tab.session.setActive(false); } catch (Exception ignored) { }
+        try { tab.session.close(); } catch (Exception ignored) { }
     }
 
     private void closeTab(Tab tab) {
@@ -520,20 +812,25 @@ public class BrowserActivity extends Activity {
         int index = tabs.indexOf(tab);
         boolean wasActive = tab == active;
         tabs.remove(tab);
-        try { if (tab.webView != null) tab.webView.stopLoading(); } catch (Exception ignored) { }
-        if (tab.webView != null) {
-            ViewGroup parent = (ViewGroup) tab.webView.getParent();
-            if (parent != null) parent.removeView(tab.webView);
-            try { tab.webView.destroy(); } catch (Exception ignored) { }
-        }
         if (tab.chip != null && tab.chip.getParent() instanceof ViewGroup) {
             ((ViewGroup) tab.chip.getParent()).removeView(tab.chip);
         }
-        if (tabs.isEmpty()) {
-            active = null;
-            createTab(homepage, true);
-        } else if (wasActive) {
-            selectTab(tabs.get(Math.min(index, tabs.size() - 1)));
+        if (wasActive) {
+            if (tabs.isEmpty()) {
+                active = null;
+                if (geckoView.getSession() == tab.session) {
+                    try { geckoView.releaseSession(); } catch (Exception ignored) { }
+                }
+                closeSession(tab);
+                createTab(homepage, true);
+            } else {
+                Tab next = tabs.get(Math.min(index, tabs.size() - 1));
+                active = null;
+                selectTab(next);
+                closeSession(tab);
+            }
+        } else {
+            closeSession(tab);
         }
         saveState();
     }
@@ -560,19 +857,32 @@ public class BrowserActivity extends Activity {
         }
     }
 
-    private boolean handleUrl(String url) {
-        if (url == null) return true;
+    private boolean isAboutBlank(String url) {
+        return url != null && url.trim().equalsIgnoreCase("about:blank");
+    }
+
+    private boolean isAllowedExternalScheme(String url) {
+        if (url == null) return false;
         String lower = url.trim().toLowerCase(Locale.US);
-        if (lower.startsWith("http://") || lower.startsWith("https://")) return false;
-        if (lower.startsWith("about:blank")) return false;
         for (String scheme : EXTERNAL_SCHEMES) {
-            if (lower.startsWith(scheme)) {
-                openExternal(url.trim());
-                return true;
-            }
+            if (lower.startsWith(scheme)) return true;
         }
-        // Block file:, content:, javascript:, data:, intent: and other schemes.
-        return true;
+        return false;
+    }
+
+    private GeckoResult<AllowOrDeny> handleLoadRequest(GeckoSession.NavigationDelegate.LoadRequest request) {
+        if (request == null || request.uri == null) return GeckoResult.fromValue(AllowOrDeny.DENY);
+        String uri = request.uri.trim();
+        String lower = uri.toLowerCase(Locale.US);
+        if (lower.startsWith("http://") || lower.startsWith("https://") || isAboutBlank(uri)) {
+            return null; // ALLOW: load in the session (new-window requests go to onNewSession)
+        }
+        if (isAllowedExternalScheme(uri)) {
+            openExternal(uri);
+            return GeckoResult.fromValue(AllowOrDeny.DENY);
+        }
+        // Block file:, content:, javascript:, data:, intent:, about:config and all other schemes.
+        return GeckoResult.fromValue(AllowOrDeny.DENY);
     }
 
     private void openExternal(String url) {
@@ -645,8 +955,10 @@ public class BrowserActivity extends Activity {
         if (active == null) {
             createTab(target, true);
         } else {
+            active.errorShown = false;
+            active.errorMessage = null;
             hideError();
-            active.webView.loadUrl(target);
+            active.session.loadUri(target);
         }
         addressBar.setText(target);
         hideKeyboard();
@@ -663,10 +975,13 @@ public class BrowserActivity extends Activity {
     }
 
     private void loadHome() {
-        if (active == null) createTab(homepage, true);
-        else {
+        if (active == null) {
+            createTab(homepage, true);
+        } else {
+            active.errorShown = false;
+            active.errorMessage = null;
             hideError();
-            active.webView.loadUrl(homepage);
+            active.session.loadUri(homepage);
         }
         addressBar.setText(homepage);
         hideKeyboard();
@@ -674,31 +989,88 @@ public class BrowserActivity extends Activity {
 
     private void retryActive() {
         if (active == null) return;
+        active.errorShown = false;
+        active.errorMessage = null;
         hideError();
         hideKeyboard();
-        if (isHttpUrl(active.url)) active.webView.loadUrl(active.url);
-        else active.webView.loadUrl(homepage);
+        active.session.loadUri(isHttpUrl(active.url) ? active.url : homepage);
     }
 
     private void goForward() {
-        if (active != null && active.webView.canGoForward()) active.webView.goForward();
+        if (active != null && active.canGoForward) active.session.goForward();
     }
 
     private void toggleReload() {
         if (active == null) return;
         if (activeLoading) {
-            active.webView.stopLoading();
+            active.session.stop();
             activeLoading = false;
             active.loading = false;
             progressBar.setVisibility(View.GONE);
             updateReloadButton();
+        } else if (active.errorShown) {
+            retryActive();
         } else {
-            active.webView.reload();
+            active.session.reload();
         }
     }
 
     private void updateReloadButton() {
         if (reloadButton != null) reloadButton.setText(activeLoading ? "Stop" : "Reload");
+    }
+
+    private void updateNavButtons() {
+        boolean canBack = active != null && active.canGoBack;
+        boolean canForward = active != null && active.canGoForward;
+        if (backButton != null) {
+            backButton.setEnabled(canBack);
+            backButton.setAlpha(canBack ? 1f : 0.45f);
+        }
+        if (forwardButton != null) {
+            forwardButton.setEnabled(canForward);
+            forwardButton.setAlpha(canForward ? 1f : 0.45f);
+        }
+    }
+
+    private void recoverRenderer(Tab tab, String reason) {
+        if (tab == null || !tabs.contains(tab)) return;
+        Log.w(TAG, "Page renderer " + reason + " for " + tab.url);
+        toast("The page stopped. Reloading.");
+        tab.loading = false;
+        if (tab.errorShown) { tab.errorShown = false; tab.errorMessage = null; if (tab == active) hideError(); }
+        if (tab == active) {
+            activeLoading = false;
+            progressBar.setVisibility(View.GONE);
+            updateReloadButton();
+        }
+        String target = isHttpUrl(tab.url) ? tab.url : homepage;
+        try {
+            tab.session.setActive(tab == active);
+            tab.session.open(sRuntime);
+            tab.session.loadUri(target);
+        } catch (Exception e) {
+            Log.e(TAG, "Could not recover renderer", e);
+        }
+    }
+
+    private String describeLoadError(WebRequestError error) {
+        if (error == null) return "Could not load the page.";
+        if (error.category == WebRequestError.ERROR_CATEGORY_SECURITY) {
+            return "Secure connection failed. The site certificate is not trusted.";
+        }
+        if (error.category == WebRequestError.ERROR_CATEGORY_NETWORK) {
+            return "Could not load the page. Check the network connection.";
+        }
+        if (error.category == WebRequestError.ERROR_CATEGORY_URI) {
+            return "Could not load the page. The address is not valid.";
+        }
+        if (error.category == WebRequestError.ERROR_CATEGORY_SAFEBROWSING) {
+            return "This site was blocked for your safety.";
+        }
+        if (error.category == WebRequestError.ERROR_CATEGORY_CONTENT) {
+            return "The page could not be displayed.";
+        }
+        return "Could not load the page.";
     }
 
     private void showError(String message) {
@@ -798,9 +1170,21 @@ public class BrowserActivity extends Activity {
         dataRow.addView(clearData);
         layout.addView(dataRow);
 
+        TextView engineInfo = new TextView(this);
+        engineInfo.setText("Browser engine\nMozilla GeckoView " + org.mozilla.geckoview.BuildConfig.MOZ_APP_VERSION
+            + " (build " + org.mozilla.geckoview.BuildConfig.MOZ_APP_BUILDID + ")\n"
+            + "Bundled in KittaCarDeck. Web pages do not use Android System WebView.");
+        engineInfo.setTextColor(COLOR_MUTED);
+        engineInfo.setTextSize(12);
+        engineInfo.setPadding(0, dp(14), 0, dp(4));
+        layout.addView(engineInfo);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(layout);
+
         new AlertDialog.Builder(this)
             .setTitle("Browser settings")
-            .setView(layout)
+            .setView(scroll)
             .setPositiveButton("Save", (dialog, which) -> {
                 homepage = sanitizeHomepage(homeInput.getText().toString());
                 searchEngine = engines[selectedEngine[0]];
@@ -813,10 +1197,11 @@ public class BrowserActivity extends Activity {
 
     private void clearBrowserCache() {
         try {
-            for (Tab tab : tabs) {
-                if (tab.webView != null) tab.webView.clearCache(true);
-            }
-            toast("Browser cache cleared.");
+            GeckoResult<Void> result = sRuntime.getStorageController().clearData(StorageController.ClearFlags.ALL_CACHES);
+            result.accept(
+                value -> runOnUiThread(() -> toast("Browser cache cleared.")),
+                error -> runOnUiThread(() -> toast("Could not clear the cache."))
+            );
         } catch (Exception e) {
             toast("Could not clear the cache.");
         }
@@ -828,11 +1213,15 @@ public class BrowserActivity extends Activity {
             .setMessage("Remove all cookies and website storage? Open tabs stay open.")
             .setPositiveButton("Clear", (dialog, which) -> {
                 try {
-                    CookieManager cookieManager = CookieManager.getInstance();
-                    cookieManager.removeAllCookies(null);
-                    cookieManager.flush();
-                    WebStorage.getInstance().deleteAllData();
-                    toast("Browsing data cleared.");
+                    long flags = StorageController.ClearFlags.COOKIES
+                        | StorageController.ClearFlags.DOM_STORAGES
+                        | StorageController.ClearFlags.AUTH_SESSIONS
+                        | StorageController.ClearFlags.SITE_DATA;
+                    GeckoResult<Void> result = sRuntime.getStorageController().clearData(flags);
+                    result.accept(
+                        value -> runOnUiThread(() -> toast("Browsing data cleared.")),
+                        error -> runOnUiThread(() -> toast("Could not clear browsing data."))
+                    );
                 } catch (Exception e) {
                     toast("Could not clear browsing data.");
                 }
@@ -902,20 +1291,19 @@ public class BrowserActivity extends Activity {
     }
 
     @Override protected void onDestroy() {
-        for (Tab tab : tabs) {
-            if (tab.webView != null) {
-                try { tab.webView.stopLoading(); } catch (Exception ignored) { }
-                try { tab.webView.destroy(); } catch (Exception ignored) { }
-            }
+        saveState();
+        if (geckoView != null) {
+            try { geckoView.releaseSession(); } catch (Exception ignored) { }
         }
+        for (Tab tab : tabs) closeSession(tab);
         tabs.clear();
         active = null;
         super.onDestroy();
     }
 
     @Override public void onBackPressed() {
-        if (active != null && active.webView != null && active.webView.canGoBack()) {
-            active.webView.goBack();
+        if (active != null && active.canGoBack) {
+            active.session.goBack();
             return;
         }
         super.onBackPressed();

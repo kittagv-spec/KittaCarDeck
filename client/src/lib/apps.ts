@@ -3,6 +3,7 @@
 
 export type InstalledApp = {
   packageName: string;
+  activityName: string;
   label: string;
   icon: string;
 };
@@ -27,17 +28,23 @@ export function parseInstalledApps(json: string): InstalledApp[] {
       if (item === null || typeof item !== "object" || Array.isArray(item)) continue;
       const entry = item as Record<string, unknown>;
       const packageName = asString(entry.packageName).trim();
-      if (packageName.length === 0 || seen.has(packageName)) continue;
-      seen.add(packageName);
+      const activityName = asString(entry.activityName).trim();
+      if (packageName.length === 0) continue;
+      const key = `${packageName}/${activityName}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
       const label = asString(entry.label).trim();
       const icon = asString(entry.icon);
       apps.push({
         packageName,
+        activityName,
         label: label.length > 0 ? label : packageName,
         icon: icon.startsWith("data:image/") ? icon : "",
       });
     }
-    apps.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" }) || a.packageName.localeCompare(b.packageName));
+    apps.sort((a, b) => a.label.localeCompare(b.label, undefined, { sensitivity: "base" })
+      || a.packageName.localeCompare(b.packageName)
+      || a.activityName.localeCompare(b.activityName));
     return apps;
   } catch {
     return [];

@@ -29,6 +29,7 @@ import {
   type InstalledApp,
 } from "@/lib/apps";
 import { resolveAddressInput } from "@/lib/browser";
+import { parseBrowserEngineInfo, type BrowserEngineInfo } from "@/lib/browserEngine";
 
 type Screen = "Home" | "Navi" | "Apps" | "Settings";
 type DockAction = "Navi" | "Music" | "Radio" | "Bluetooth" | "Phone" | "YouTube" | "Browser" | "Apps";
@@ -129,6 +130,7 @@ export default function Home() {
   const [appsLoading, setAppsLoading] = useState(false);
   const [appsMessage, setAppsMessage] = useState("");
   const [notice, setNotice] = useState<{ message: string; actionLabel?: string; action?: () => void } | null>(null);
+  const [browserEngine, setBrowserEngine] = useState<BrowserEngineInfo | null>(null);
   const [tripHistory, setTripHistory] = useState<TripRecord[]>(() => loadJson("kittadeck-trip-history", []));
   const [tripStartAt, setTripStartAt] = useState<number | null>(null);
   const [lastSavedTripStart, setLastSavedTripStart] = useState<number | null>(null);
@@ -416,7 +418,7 @@ export default function Home() {
       return false;
     }
     try {
-      const result = parseAppLaunchResult(bridge.launchApp(app.packageName));
+      const result = parseAppLaunchResult(bridge.launchApp(app.packageName, app.activityName));
       if (!result.ok) showNotice(result.message || `Could not open ${app.label}.`, "Open Apps", () => setScreen("Apps"));
       return result.ok;
     } catch {
@@ -446,10 +448,11 @@ export default function Home() {
     }
     try {
       const result = JSON.parse(bridge.launchMusic());
-      if (!result.ok) showNotice(result.message || "Could not open the music app.", "Open Apps", () => setScreen("Apps"));
-    } catch {
-      showNotice("Could not open the music app.");
-    }
+      if (result.ok) return;
+    } catch { /* fall back to the installed app list */ }
+    // Head-unit music apps often do not declare CATEGORY_APP_MUSIC. Match the
+    // installed launcher list instead, same idea as CarLauncherFixed.
+    launchFeatureApp(["music", "fm music", "bt music", "player", "spotify", "mp3", "audio"], "Music", () => setScreen("Apps"), "Open Apps");
   };
   const launchPhone = () => {
     const bridge = getKittaNative();
@@ -459,13 +462,12 @@ export default function Home() {
     }
     try {
       const result = JSON.parse(bridge.launchPhone());
-      if (!result.ok) showNotice(result.message || "Could not open the phone app.", "Open Apps", () => setScreen("Apps"));
-    } catch {
-      showNotice("Could not open the phone app.");
-    }
+      if (result.ok) return;
+    } catch { /* fall back to the installed app list */ }
+    launchFeatureApp(["phone", "dialer", "bt phone", "bluetooth"], "Phone", () => setScreen("Apps"), "Open Apps");
   };
-  const launchRadio = () => launchFeatureApp(["fm radio", "radio", "tuner"], "Radio", () => setScreen("Apps"), "Open Apps");
-  const launchBluetooth = () => launchFeatureApp(["bluetooth", "bt handset", "bt phone"], "Bluetooth", () => setScreen("Apps"), "Open Apps");
+  const launchRadio = () => launchFeatureApp(["fm radio", "radio", "fm", "tuner"], "Radio", () => setScreen("Apps"), "Open Apps");
+  const launchBluetooth = () => launchFeatureApp(["bluetooth", "bt", "bt handset", "bt phone", "bt music"], "Bluetooth", () => setScreen("Apps"), "Open Apps");
   const launchNavigation = async (appId: NavigationAppId) => {
     const bridge = getKittaNative();
     if (!bridge || typeof bridge.navLaunch !== "function") {
@@ -557,6 +559,11 @@ export default function Home() {
     catch { setNavAvailability([]); }
   }, []);
   useEffect(() => {
+    const bridge = getKittaNative();
+    if (!bridge || typeof bridge.browserEngineInfo !== "function") { setBrowserEngine(null); return; }
+    try { setBrowserEngine(parseBrowserEngineInfo(bridge.browserEngineInfo())); } catch { setBrowserEngine(null); }
+  }, [screen]);
+  useEffect(() => {
     if (navAvailability.length === 0) return;
     const selected = navAvailability.find(item => item.id === navApp);
     if (selected && !selected.installed) {
@@ -614,11 +621,11 @@ export default function Home() {
       </div>
     </div>
     <header className="top-status">
-      <div className="brand"><span className="brand-mark">S</span><span>{selectedVehicle.shortName}</span><span className="brand-sub">KITTA CAR DECK</span></div>
+      <div className="brand"><span className="brand-mark">S</span><span className="brand-vehicle">{selectedVehicle.shortName}</span><span className="brand-sub">KITTA CAR DECK</span></div>
       <div className="status-icons">
         <span className={gpsState === "fix" ? "gps-good" : "gps-pending"} title={gpsMessage}><MapPin/> {gpsState === "fix" ? "GPS FIX" : "GPS"}</span>
         <Bluetooth className="blue"/><Wifi className="white"/><span className="signal"><Signal/> 4G</span>
-        <span className="status-time">{clock.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", hour12:clockFormat === "12h"})}</span><span>{clock.toLocaleDateString([], {weekday:"short", day:"2-digit", month:"short"})}</span>
+        <span className="status-time">{clock.toLocaleTimeString([], {hour:"2-digit", minute:"2-digit", hour12:clockFormat === "12h"})}</span><span className="status-date">{clock.toLocaleDateString([], {weekday:"short", day:"2-digit", month:"short"})}</span>
       </div>
     </header>
     <nav className="side-hotspots" aria-label="Dashboard navigation">
@@ -659,7 +666,7 @@ export default function Home() {
         <button className="app-drawer-button" onClick={() => { setScreen("Home"); setAppsQuery(""); }} aria-label="Close apps drawer"><X/> Close</button>
       </header>
       <div className="app-grid">
-        {filteredApps.map(app => <button key={app.packageName} className="app-tile" onClick={() => launchAppPackage(app)} title={app.label}>
+        {filteredApps.map(app => <button key={`${app.packageName}/${app.activityName}`} className="app-tile" onClick={() => launchAppPackage(app)} title={app.label}>
           {app.icon ? <img src={app.icon} alt="" /> : <span className="app-icon-fallback">{app.label.slice(0, 1).toUpperCase()}</span>}
           <span>{app.label}</span>
         </button>)}
@@ -778,6 +785,11 @@ export default function Home() {
             </div>
             {obdStatus.dtcCodes.map(entry => <div key={entry.code} className="settings-row telemetry-setting"><span><b>{entry.code}</b><small>{entry.description}</small></span></div>)}
             <div className="settings-row telemetry-setting"><span><small>Warning: clearing codes erases stored diagnostic information and freeze-frame data. Clear only after the fault is repaired.</small></span></div>
+          </section>
+          <section className="settings-group"><h3>Browser engine</h3>
+            {browserEngine
+              ? <div className="settings-status"><span>Bundled browser</span><b>{browserEngine.engine}</b><small>Version {browserEngine.version} · Build {browserEngine.build}. Bundled in KittaCarDeck. Web pages do not use Android System WebView.</small></div>
+              : <div className="settings-status"><span>Bundled browser</span><b>{hasBridge ? "INFO UNAVAILABLE" : "ANDROID APP ONLY"}</b><small>{hasBridge ? "Browser engine information is not available." : "Browser engine information is available only in the Android app."}</small></div>}
           </section>
         </div>
        : null}

@@ -33,6 +33,7 @@ const fullBridge: KittaNativeBridge = {
   launchApp: () => "{}",
   isAppAvailable: () => false,
   browserOpen: () => "{}",
+  browserEngineInfo: () => "{}",
   startGpsUpdates: () => {},
   getLastKnownGps: () => "{}",
 };

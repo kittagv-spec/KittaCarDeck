@@ -216,18 +216,26 @@ public class MainActivity extends Activity {
 
     // Enumerates launchable apps using the launcher intent. The manifest <queries>
     // declaration makes these apps visible on Android 11 without QUERY_ALL_PACKAGES.
+    // Flags 0 (not MATCH_DEFAULT_ONLY) keeps head-unit apps that declare
+    // CATEGORY_LAUNCHER without CATEGORY_DEFAULT, and each package/activity pair
+    // is kept so a package with several launcher entries shows all of them.
     private String listInstalledApps() {
         try {
             Intent launcher = new Intent(Intent.ACTION_MAIN);
             launcher.addCategory(Intent.CATEGORY_LAUNCHER);
             PackageManager pm = getPackageManager();
-            List<ResolveInfo> infos = pm.queryIntentActivities(launcher, PackageManager.MATCH_DEFAULT_ONLY);
+            List<ResolveInfo> infos = pm.queryIntentActivities(launcher, 0);
             String ownPackage = getPackageName();
-            Map<String, JSONObject> byPackage = new LinkedHashMap<>();
+            List<JSONObject> list = new ArrayList<>();
+            java.util.Set<String> seen = new java.util.HashSet<>();
             for (ResolveInfo info : infos) {
                 if (info == null || info.activityInfo == null) continue;
                 String packageName = info.activityInfo.packageName;
-                if (packageName == null || packageName.equals(ownPackage) || byPackage.containsKey(packageName)) continue;
+                String activityName = info.activityInfo.name;
+                if (packageName == null || activityName == null || packageName.equals(ownPackage)) continue;
+                String key = packageName + "/" + activityName;
+                if (seen.contains(key)) continue;
+                seen.add(key);
                 String label = "";
                 try {
                     CharSequence rawLabel = info.loadLabel(pm);
@@ -236,18 +244,20 @@ public class MainActivity extends Activity {
                 if (label.isEmpty()) label = packageName;
                 JSONObject item = new JSONObject();
                 item.put("packageName", packageName);
+                item.put("activityName", activityName);
                 item.put("label", label);
                 item.put("icon", iconToDataUrl(info.loadIcon(pm)));
-                byPackage.put(packageName, item);
+                list.add(item);
             }
-            List<JSONObject> list = new ArrayList<>(byPackage.values());
             Collections.sort(list, new Comparator<JSONObject>() {
                 @Override public int compare(JSONObject a, JSONObject b) {
                     String la = a.optString("label", "").toLowerCase();
                     String lb = b.optString("label", "").toLowerCase();
                     int result = la.compareTo(lb);
                     if (result != 0) return result;
-                    return a.optString("packageName", "").compareTo(b.optString("packageName", ""));
+                    result = a.optString("packageName", "").compareTo(b.optString("packageName", ""));
+                    if (result != 0) return result;
+                    return a.optString("activityName", "").compareTo(b.optString("activityName", ""));
                 }
             });
             JSONArray array = new JSONArray();
@@ -287,12 +297,22 @@ public class MainActivity extends Activity {
         }
     }
 
-    private String launchInstalledApp(String packageName) {
+    private String launchInstalledApp(String packageName, String activityName) {
         try {
             String pkg = packageName == null ? "" : packageName.trim();
+            String act = activityName == null ? "" : activityName.trim();
             if (pkg.isEmpty()) return appLaunchResult(false, "", "No app was selected.");
             if (pkg.equals(getPackageName())) return appLaunchResult(false, pkg, "KittaCarDeck is already open.");
-            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            Intent launch;
+            if (!act.isEmpty()) {
+                // Explicit component launch, same as CarLauncherFixed. Works for
+                // head-unit apps that do not resolve through getLaunchIntentForPackage.
+                launch = new Intent(Intent.ACTION_MAIN);
+                launch.addCategory(Intent.CATEGORY_LAUNCHER);
+                launch.setClassName(pkg, act);
+            } else {
+                launch = getPackageManager().getLaunchIntentForPackage(pkg);
+            }
             if (launch == null) return appLaunchResult(false, pkg, "This app cannot be opened.");
             launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
             startActivity(launch);
@@ -302,10 +322,18 @@ public class MainActivity extends Activity {
         }
     }
 
-    private boolean isLaunchableApp(String packageName) {
+    private boolean isLaunchableApp(String packageName, String activityName) {
         try {
             if (packageName == null || packageName.trim().isEmpty()) return false;
-            return getPackageManager().getLaunchIntentForPackage(packageName.trim()) != null;
+            String pkg = packageName.trim();
+            String act = activityName == null ? "" : activityName.trim();
+            if (!act.isEmpty()) {
+                Intent intent = new Intent(Intent.ACTION_MAIN);
+                intent.addCategory(Intent.CATEGORY_LAUNCHER);
+                intent.setClassName(pkg, act);
+                return getPackageManager().resolveActivity(intent, 0) != null;
+            }
+            return getPackageManager().getLaunchIntentForPackage(pkg) != null;
         } catch (Exception e) {
             return false;
         }
@@ -390,11 +418,11 @@ public class MainActivity extends Activity {
         @JavascriptInterface public String getInstalledApps() {
             return listInstalledApps();
         }
-        @JavascriptInterface public String launchApp(String packageName) {
-            return launchInstalledApp(packageName);
+        @JavascriptInterface public String launchApp(String packageName, String activityName) {
+            return launchInstalledApp(packageName, activityName);
         }
-        @JavascriptInterface public boolean isAppAvailable(String packageName) {
-            return isLaunchableApp(packageName);
+        @JavascriptInterface public boolean isAppAvailable(String packageName, String activityName) {
+            return isLaunchableApp(packageName, activityName);
         }
 
         // Dedicated embedded WebView browser.
@@ -410,6 +438,11 @@ public class MainActivity extends Activity {
             } catch (Exception e) {
                 return navResult(false, "browser", "Could not open the browser.");
             }
+        }
+
+        // Bundled browser engine metadata (shown in Settings).
+        @JavascriptInterface public String browserEngineInfo() {
+            return BrowserActivity.engineInfoJson();
         }
 
         // External navigation. KittaCarDeck only launches an already installed app.
@@ -469,7 +502,7 @@ public class MainActivity extends Activity {
             } catch (PackageManager.NameNotFoundException e) {
                 return false;
             } catch (Exception e) {
-                return isLaunchableApp(packageName);
+                return isLaunchableApp(packageName, null);
             }
         }
 

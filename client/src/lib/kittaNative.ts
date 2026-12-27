@@ -58,9 +58,10 @@ export interface KittaNativeBridge {
   phoneIsAvailable(): boolean;
   launchPhone(): string;
   getInstalledApps(): string;
-  launchApp(packageName: string): string;
-  isAppAvailable(packageName: string): boolean;
+  launchApp(packageName: string, activityName?: string): string;
+  isAppAvailable(packageName: string, activityName?: string): boolean;
   browserOpen(url: string): string;
+  browserEngineInfo(): string;
   startGpsUpdates(): void;
   getLastKnownGps(): string;
 }
@@ -93,6 +94,7 @@ const BRIDGE_METHODS = [
   "launchApp",
   "isAppAvailable",
   "browserOpen",
+  "browserEngineInfo",
   "startGpsUpdates",
   "getLastKnownGps",
 ] as const;

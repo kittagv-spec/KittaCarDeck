@@ -1,4 +1,4 @@
-// Pure helpers for the embedded WebView browser: safe address resolution,
+// Pure helpers for the embedded GeckoView browser: safe address resolution,
 // search URL building, and tab state management. The native BrowserActivity
 // follows the same rules.
 

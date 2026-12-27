@@ -24,6 +24,9 @@ android/app/build/
 
 # Generated web assets copied into Android (rebuilt by build-android.ps1)
 android/app/src/main/assets/www/
+
+# Named release artifacts (rebuilt by scripts/build-android.ps1)
+release/
 .env.local
 .env.development.local
 .env.test.local

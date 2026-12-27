@@ -8,25 +8,33 @@ import {
 } from "./apps";
 
 const apps: InstalledApp[] = [
-  { packageName: "com.google.android.youtube", label: "YouTube", icon: "data:image/png;base64,AAA" },
-  { packageName: "com.example.fm", label: "FM Radio", icon: "" },
-  { packageName: "com.android.settings", label: "Settings", icon: "https://evil.example/icon.png" },
-  { packageName: "com.example.maps", label: "Maps", icon: "" },
+  { packageName: "com.google.android.youtube", activityName: ".Home", label: "YouTube", icon: "data:image/png;base64,AAA" },
+  { packageName: "com.example.fm", activityName: ".Radio", label: "FM Radio", icon: "" },
+  { packageName: "com.android.settings", activityName: ".Settings", label: "Settings", icon: "https://evil.example/icon.png" },
+  { packageName: "com.example.maps", activityName: ".Maps", label: "Maps", icon: "" },
 ];
 
 describe("installed app parsing", () => {
   it("parses valid apps, drops duplicates and unsafe icons, and sorts by label", () => {
     const parsed = parseInstalledApps(JSON.stringify([
-      { packageName: "com.b.app", label: "Beta", icon: "data:image/png;base64,BBB" },
-      { packageName: "com.a.app", label: "alpha", icon: "javascript:alert(1)" },
-      { packageName: "com.b.app", label: "Duplicate", icon: "" },
-      { packageName: "", label: "No package", icon: "" },
+      { packageName: "com.b.app", activityName: ".Main", label: "Beta", icon: "data:image/png;base64,BBB" },
+      { packageName: "com.a.app", activityName: ".Main", label: "alpha", icon: "javascript:alert(1)" },
+      { packageName: "com.b.app", activityName: ".Main", label: "Duplicate", icon: "" },
+      { packageName: "", activityName: ".Main", label: "No package", icon: "" },
       null,
     ]));
     expect(parsed).toEqual([
-      { packageName: "com.a.app", label: "alpha", icon: "" },
-      { packageName: "com.b.app", label: "Beta", icon: "data:image/png;base64,BBB" },
+      { packageName: "com.a.app", activityName: ".Main", label: "alpha", icon: "" },
+      { packageName: "com.b.app", activityName: ".Main", label: "Beta", icon: "data:image/png;base64,BBB" },
     ]);
+  });
+
+  it("keeps two launcher activities from the same package", () => {
+    const parsed = parseInstalledApps(JSON.stringify([
+      { packageName: "com.tw.launcher", activityName: ".Radio", label: "Radio", icon: "" },
+      { packageName: "com.tw.launcher", activityName: ".Music", label: "Music", icon: "" },
+    ]));
+    expect(parsed.map(app => app.label)).toEqual(["Music", "Radio"]);
   });
 
   it("returns an empty list for malformed input", () => {
